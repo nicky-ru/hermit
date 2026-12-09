@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "workspaces": {
+    "packages/contracts": {
+      "entry": ["ignition/modules/*.ts", "scripts/*.ts"]
+    }
+  },
+  "ignoreDependencies": ["@openzeppelin/contracts"],
+  "ignoreBinaries": ["gitleaks"]
+}

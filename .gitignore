@@ -1,0 +1,15 @@
+node_modules
+dist
+build
+coverage
+.env
+.env.*
+!.env.example
+packages/contracts/artifacts
+packages/contracts/cache
+packages/contracts/typechain-types
+packages/contracts/ignition/deployments
+.DS_Store
+*.sqlite*
+playwright-report
+test-results

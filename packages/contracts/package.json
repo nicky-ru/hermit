@@ -1,0 +1,31 @@
+{
+  "name": "@hermit/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "solhint \"contracts/**/*.sol\"",
+    "test": "hardhat test",
+    "test:solidity": "hardhat test solidity",
+    "test:nodejs": "hardhat test nodejs",
+    "build": "hardhat build",
+    "typecheck": "tsc --noEmit",
+    "verify": "pnpm lint && pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "@hermit/base-stocks": "workspace:*",
+    "@openzeppelin/contracts": "^5.2.0"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ignition": "^3.1.10",
+    "@nomicfoundation/hardhat-ignition-viem": "^3.1.6",
+    "@nomicfoundation/hardhat-node-test-runner": "^3.1.2",
+    "@nomicfoundation/hardhat-viem": "^3.1.0",
+    "@types/node": "^24.0.0",
+    "hardhat": "^3.22.0",
+    "solhint": "^5.1.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "viem": "^2.57.20"
+  }
+}

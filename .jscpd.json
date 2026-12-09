@@ -1,0 +1,21 @@
+{
+  "threshold": 5,
+  "minLines": 5,
+  "minTokens": 50,
+  "reporters": ["console"],
+  "ignore": [
+    "**/*.test.ts",
+    "**/*.t.sol",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/coverage/**",
+    "packages/contracts/artifacts/**",
+    "packages/contracts/cache/**",
+    "packages/contracts/typechain-types/**",
+    "packages/contracts/ignition/deployments/**",
+    "packages/contracts/contracts/vendor/**",
+    "pnpm-lock.yaml",
+    "package-lock.json"
+  ]
+}

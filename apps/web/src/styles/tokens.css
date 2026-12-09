@@ -1,0 +1,23 @@
+:root {
+  /* H1: Shell & Coral Desk — 60-30-10 surfaces & maritime ink */
+  --bg-canvas: #f9f7f3;
+  --bg-panel: #ffffff;
+  --bg-strip: #f1ede4;
+  --border-hairline: #dfd9cc;
+  --ink-primary: #141923;
+  --ink-muted: #5e605b;
+
+  /* Hermit Coral accent */
+  --accent-hermit: #d94e1f;
+  --accent-hermit-hover: #b93e14;
+  --accent-hermit-soft: #fdf1ec;
+
+  /* Base / Tidepool cross-chain rail badges */
+  --accent-rail-blue: #0052ff;
+  --accent-rail-cyan: #0891b2;
+
+  /* Semantic financial signals */
+  --signal-pos: #047857;
+  --signal-neg: #b91c1c;
+  --signal-warn: #b45309;
+}
