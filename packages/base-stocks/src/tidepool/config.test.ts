@@ -42,10 +42,34 @@ describe('Tidepool config loader', () => {
     );
   });
 
-  it('fails closed on placeholder or unknown profiles', () => {
-    expect(() => loadTidepoolConfig('pooled-testnet-004')).toThrow(
-      /placeholder/i,
+  it('loads pooled-testnet-004 by default with exact expected chain addresses', () => {
+    const cfg = loadTidepoolConfig();
+
+    expect(cfg.release).toBe('pooled-testnet-004');
+    expect(cfg.unichainSepolia.pooledRouter).toBe(
+      '0x793772AA22092EA4e66c93839a0EE308Da0e9bF2',
     );
+    expect(cfg.reactiveLasna.treasuryMandates).toBe(
+      '0x6ecB7EEa969E7F63aA5Bc8e838F8a13155a7cA89',
+    );
+    expect(cfg.reactiveLasna.sweepAutomator).toBe(
+      '0xaA61f3508aa04F1dDFfefdCC5EB57CBa2F8cbE26',
+    );
+  });
+
+  it('fails closed on placeholder or unknown profiles', () => {
+    const withPlaceholder = {
+      defaultProfile: 'pooled-testnet-005',
+      profiles: {
+        'pooled-testnet-005': {
+          status: 'placeholder',
+          release: 'pooled-testnet-005',
+        },
+      },
+    };
+    expect(() =>
+      loadTidepoolConfig('pooled-testnet-005', withPlaceholder),
+    ).toThrow(/placeholder/i);
     expect(() => loadTidepoolConfig('non-existent')).toThrow(/Unknown/);
   });
 
