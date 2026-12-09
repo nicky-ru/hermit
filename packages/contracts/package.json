@@ -9,6 +9,10 @@
     "test:solidity": "hardhat test solidity",
     "test:nodejs": "hardhat test nodejs",
     "build": "hardhat build",
+    "keystore:set": "hardhat keystore set",
+    "keystore:list": "hardhat keystore list",
+    "onboard:tidepool": "hardhat run scripts/onboard-tidepool.ts",
+    "onboard:tidepool:dry-run": "tsx scripts/onboard-tidepool.ts --dry-run",
     "typecheck": "tsc --noEmit",
     "verify": "pnpm lint && pnpm test && pnpm build"
   },
@@ -19,6 +23,7 @@
   "devDependencies": {
     "@nomicfoundation/hardhat-ignition": "^3.1.10",
     "@nomicfoundation/hardhat-ignition-viem": "^3.1.6",
+    "@nomicfoundation/hardhat-keystore": "^3.1.3",
     "@nomicfoundation/hardhat-node-test-runner": "^3.1.2",
     "@nomicfoundation/hardhat-viem": "^3.1.0",
     "@types/node": "^24.0.0",

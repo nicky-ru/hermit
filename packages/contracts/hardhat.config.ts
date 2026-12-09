@@ -1,7 +1,8 @@
 import ignitionViem from '@nomicfoundation/hardhat-ignition-viem';
+import hardhatKeystore from '@nomicfoundation/hardhat-keystore';
 import nodeTest from '@nomicfoundation/hardhat-node-test-runner';
 import viem from '@nomicfoundation/hardhat-viem';
-import { defineConfig } from 'hardhat/config';
+import { configVariable, defineConfig } from 'hardhat/config';
 
 const compiler = {
   version: '0.8.29',
@@ -11,12 +12,8 @@ const compiler = {
   },
 };
 
-const deployerAccounts = process.env.DEPLOYER_PRIVATE_KEY
-  ? [process.env.DEPLOYER_PRIVATE_KEY]
-  : [];
-
 export default defineConfig({
-  plugins: [viem, nodeTest, ignitionViem],
+  plugins: [viem, nodeTest, ignitionViem, hardhatKeystore],
   solidity: {
     profiles: {
       default: compiler,
@@ -35,20 +32,20 @@ export default defineConfig({
       type: 'http',
       chainId: 84532,
       url: process.env.BASE_SEPOLIA_RPC_URL ?? 'https://sepolia.base.org',
-      accounts: deployerAccounts,
+      accounts: [configVariable('DEPLOYER_PRIVATE_KEY')],
     },
     unichainSepolia: {
       type: 'http',
       chainId: 1301,
       url:
         process.env.UNICHAIN_SEPOLIA_RPC_URL ?? 'https://sepolia.unichain.org',
-      accounts: deployerAccounts,
+      accounts: [configVariable('DEPLOYER_PRIVATE_KEY')],
     },
     reactiveLasna: {
       type: 'http',
       chainId: 5318007,
       url: process.env.REACTIVE_LASNA_RPC_URL ?? 'https://lasna-rpc.rnk.dev/',
-      accounts: deployerAccounts,
+      accounts: [configVariable('DEPLOYER_PRIVATE_KEY')],
       ignition: { maxPriorityFeePerGas: 1n },
     },
   },

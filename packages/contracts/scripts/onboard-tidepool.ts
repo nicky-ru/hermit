@@ -6,6 +6,7 @@ import {
   treasuryMandatesAbi,
 } from '@hermit/base-stocks';
 import {
+  type Account,
   type Address,
   type Chain,
   createPublicClient,
@@ -15,6 +16,9 @@ import {
   type Hex,
   http,
   isAddress,
+  type PublicClient,
+  type Transport,
+  type WalletClient,
   zeroAddress,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -43,11 +47,16 @@ interface CliOptions {
   expectedRevision: bigint;
 }
 
-interface LiveEnv {
-  deployerPrivateKey: Hex;
-  hermitTreasuryAddress: Address;
-  unichainRpcUrl: string;
-  lasnaRpcUrl: string;
+interface NetworkClients {
+  accountAddress: Address;
+  simulateCreateVault: (pooledRouter: Address) => Promise<Address>;
+  sendCreateVault: (pooledRouter: Address) => Promise<Hex>;
+  sendSetPolicy: (params: {
+    treasuryMandates: Address;
+    merchantId: Hex;
+    expectedRevision: bigint;
+    rule: ReturnType<typeof buildSourceRule>;
+  }) => Promise<Hex>;
 }
 
 function parseNonZeroAddress(raw: string | undefined, name: string): Address {
@@ -61,8 +70,8 @@ function parseNonZeroAddress(raw: string | undefined, name: string): Address {
   return normalized;
 }
 
-function parsePrivateKey(raw: string | undefined, name: string): Hex {
-  if (!raw || !/^0x[0-9a-fA-F]{64}$/.test(raw)) {
+function parsePrivateKey(raw: string, name: string): Hex {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(raw)) {
     throw new Error(`${name} must be a 32-byte 0x-prefixed hex private key`);
   }
   return raw as Hex;
@@ -83,29 +92,6 @@ function parseUrl(
   } catch {
     throw new Error(`${name} must be a valid HTTP(S) URL`);
   }
-}
-
-function parseLiveEnv(): LiveEnv {
-  return {
-    deployerPrivateKey: parsePrivateKey(
-      process.env.DEPLOYER_PRIVATE_KEY,
-      'DEPLOYER_PRIVATE_KEY',
-    ),
-    hermitTreasuryAddress: parseNonZeroAddress(
-      process.env.HERMIT_TREASURY_ADDRESS,
-      'HERMIT_TREASURY_ADDRESS',
-    ),
-    unichainRpcUrl: parseUrl(
-      process.env.UNICHAIN_SEPOLIA_RPC_URL,
-      DEFAULT_UNICHAIN_SEPOLIA_RPC,
-      'UNICHAIN_SEPOLIA_RPC_URL',
-    ),
-    lasnaRpcUrl: parseUrl(
-      process.env.REACTIVE_LASNA_RPC_URL,
-      DEFAULT_REACTIVE_LASNA_RPC,
-      'REACTIVE_LASNA_RPC_URL',
-    ),
-  };
 }
 
 function parseCliFlags(argv: readonly string[]): CliOptions {
@@ -278,86 +264,193 @@ async function runViaApi(
   console.log(JSON.stringify(payload, null, 2));
 }
 
-async function runOnChainOnboarding(
-  profile: TidepoolProfile,
-  options: CliOptions,
-): Promise<void> {
-  const env = parseLiveEnv();
-  const account = privateKeyToAccount(env.deployerPrivateKey);
+function buildNetworkClients(params: {
+  unichainPublic: PublicClient;
+  unichainWallet: WalletClient<Transport, Chain, Account>;
+  lasnaPublic: PublicClient;
+  lasnaWallet: WalletClient<Transport, Chain, Account>;
+}): NetworkClients {
+  const { unichainPublic, unichainWallet, lasnaPublic, lasnaWallet } = params;
+  const unichainAccount = unichainWallet.account;
 
-  if (options.viaApi) {
-    await runViaApi(profile, env.hermitTreasuryAddress, account.address);
-    return;
-  }
+  return {
+    accountAddress: unichainAccount.address,
+    async simulateCreateVault(pooledRouter) {
+      const { result } = await unichainPublic.simulateContract({
+        account: unichainAccount,
+        address: pooledRouter,
+        abi: pooledRouterAbi,
+        functionName: 'createMerchantVault',
+      });
+      return result;
+    },
+    async sendCreateVault(pooledRouter) {
+      const { request } = await unichainPublic.simulateContract({
+        account: unichainAccount,
+        address: pooledRouter,
+        abi: pooledRouterAbi,
+        functionName: 'createMerchantVault',
+      });
+      const hash = await unichainWallet.writeContract(request);
+      await unichainPublic.waitForTransactionReceipt({ hash });
+      return hash;
+    },
+    async sendSetPolicy({
+      treasuryMandates,
+      merchantId,
+      expectedRevision,
+      rule,
+    }) {
+      const fees = await lasnaPublic.estimateFeesPerGas();
+      const maxFeePerGas = fees.maxFeePerGas ?? 1_000_000_000n;
+      const hash = await lasnaWallet.writeContract({
+        account: lasnaWallet.account,
+        chain: lasnaWallet.chain,
+        address: treasuryMandates,
+        abi: treasuryMandatesAbi,
+        functionName: 'setPolicy',
+        args: [merchantId, expectedRevision, [rule]],
+        maxPriorityFeePerGas: 1n,
+        maxFeePerGas,
+      });
+      await lasnaPublic.waitForTransactionReceipt({ hash });
+      return hash;
+    },
+  };
+}
+
+function createDirectViemClients(
+  profile: TidepoolProfile,
+  rawPrivateKey: string,
+): NetworkClients {
+  const account = privateKeyToAccount(
+    parsePrivateKey(rawPrivateKey, 'DEPLOYER_PRIVATE_KEY'),
+  );
+  const unichainRpcUrl = parseUrl(
+    process.env.UNICHAIN_SEPOLIA_RPC_URL,
+    DEFAULT_UNICHAIN_SEPOLIA_RPC,
+    'UNICHAIN_SEPOLIA_RPC_URL',
+  );
+  const lasnaRpcUrl = parseUrl(
+    process.env.REACTIVE_LASNA_RPC_URL,
+    DEFAULT_REACTIVE_LASNA_RPC,
+    'REACTIVE_LASNA_RPC_URL',
+  );
 
   const unichain = createTidepoolChain(
     profile.unichainSepolia.chainId,
     'Unichain Sepolia',
     'ETH',
-    env.unichainRpcUrl,
+    unichainRpcUrl,
   );
   const lasna = createTidepoolChain(
     profile.reactiveLasna.chainId,
     'Reactive Lasna',
     'REACT',
-    env.lasnaRpcUrl,
+    lasnaRpcUrl,
   );
 
-  const unichainPublic = createPublicClient({
-    chain: unichain,
-    transport: http(env.unichainRpcUrl),
-  });
-  const unichainWallet = createWalletClient({
-    account,
-    chain: unichain,
-    transport: http(env.unichainRpcUrl),
-  });
-
-  const { result: uniVault, request: createVaultReq } =
-    await unichainPublic.simulateContract({
+  return buildNetworkClients({
+    unichainPublic: createPublicClient({
+      chain: unichain,
+      transport: http(unichainRpcUrl),
+    }),
+    unichainWallet: createWalletClient({
       account,
-      address: profile.unichainSepolia.pooledRouter,
-      abi: pooledRouterAbi,
-      functionName: 'createMerchantVault',
-    });
-
-  const createVaultHash = await unichainWallet.writeContract(createVaultReq);
-  await unichainPublic.waitForTransactionReceipt({ hash: createVaultHash });
-
-  const lasnaPublic = createPublicClient({
-    chain: lasna,
-    transport: http(env.lasnaRpcUrl),
+      chain: unichain,
+      transport: http(unichainRpcUrl),
+    }),
+    lasnaPublic: createPublicClient({
+      chain: lasna,
+      transport: http(lasnaRpcUrl),
+    }),
+    lasnaWallet: createWalletClient({
+      account,
+      chain: lasna,
+      transport: http(lasnaRpcUrl),
+    }),
   });
-  const lasnaWallet = createWalletClient({
-    account,
-    chain: lasna,
-    transport: http(env.lasnaRpcUrl),
+}
+
+async function createHardhatKeystoreClients(): Promise<NetworkClients> {
+  const { default: hre } = await import('hardhat');
+  const unichainConn = await hre.network.connect('unichainSepolia');
+  const lasnaConn = await hre.network.connect('reactiveLasna');
+
+  const unichainPublic = await unichainConn.viem.getPublicClient();
+  const [unichainWallet] = await unichainConn.viem.getWalletClients();
+  if (!unichainWallet?.account) {
+    throw new Error(
+      'Missing Unichain Sepolia wallet account; set DEPLOYER_PRIVATE_KEY via Hardhat Keystore',
+    );
+  }
+
+  const lasnaPublic = await lasnaConn.viem.getPublicClient();
+  const [lasnaWallet] = await lasnaConn.viem.getWalletClients();
+  if (!lasnaWallet?.account) {
+    throw new Error(
+      'Missing Reactive Lasna wallet account; set DEPLOYER_PRIVATE_KEY via Hardhat Keystore',
+    );
+  }
+
+  return buildNetworkClients({
+    unichainPublic: unichainPublic as unknown as PublicClient,
+    unichainWallet: unichainWallet as unknown as WalletClient<
+      Transport,
+      Chain,
+      Account
+    >,
+    lasnaPublic: lasnaPublic as unknown as PublicClient,
+    lasnaWallet: lasnaWallet as unknown as WalletClient<
+      Transport,
+      Chain,
+      Account
+    >,
   });
+}
+
+async function runOnChainOnboarding(
+  profile: TidepoolProfile,
+  options: CliOptions,
+): Promise<void> {
+  const hermitTreasuryAddress = parseNonZeroAddress(
+    process.env.HERMIT_TREASURY_ADDRESS,
+    'HERMIT_TREASURY_ADDRESS',
+  );
+  const clients = process.env.DEPLOYER_PRIVATE_KEY
+    ? createDirectViemClients(profile, process.env.DEPLOYER_PRIVATE_KEY)
+    : await createHardhatKeystoreClients();
+
+  if (options.viaApi) {
+    await runViaApi(profile, hermitTreasuryAddress, clients.accountAddress);
+    return;
+  }
+
+  const uniVault = await clients.simulateCreateVault(
+    profile.unichainSepolia.pooledRouter,
+  );
+  const createVaultHash = await clients.sendCreateVault(
+    profile.unichainSepolia.pooledRouter,
+  );
 
   const merchantId = deriveTidepoolMerchantId(
     profile.deploymentId,
-    account.address,
+    clients.accountAddress,
   );
   const expiresAt = BigInt(Math.floor(Date.now() / 1000)) + THIRTY_DAYS_SECONDS;
   const rule = buildSourceRule(
     profile,
     uniVault,
-    env.hermitTreasuryAddress,
+    hermitTreasuryAddress,
     expiresAt,
   );
 
-  const fees = await lasnaPublic.estimateFeesPerGas();
-  const maxFeePerGas = fees.maxFeePerGas ?? 1_000_000_000n;
-
-  const setPolicyHash = await lasnaWallet.writeContract({
-    address: profile.reactiveLasna.treasuryMandates,
-    abi: treasuryMandatesAbi,
-    functionName: 'setPolicy',
-    args: [merchantId, options.expectedRevision, [rule]],
-    maxPriorityFeePerGas: 1n,
-    maxFeePerGas,
+  const setPolicyHash = await clients.sendSetPolicy({
+    treasuryMandates: profile.reactiveLasna.treasuryMandates,
+    merchantId,
+    expectedRevision: options.expectedRevision,
+    rule,
   });
-  await lasnaPublic.waitForTransactionReceipt({ hash: setPolicyHash });
 
   console.log(
     JSON.stringify(
@@ -367,7 +460,7 @@ async function runOnChainOnboarding(
         uniVault,
         createVaultTx: createVaultHash,
         setPolicyTx: setPolicyHash,
-        destinationRecipient: env.hermitTreasuryAddress,
+        destinationRecipient: hermitTreasuryAddress,
       },
       null,
       2,
