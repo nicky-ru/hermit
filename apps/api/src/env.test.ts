@@ -12,6 +12,7 @@ function makeValidEnv(): Record<string, string | undefined> {
     REACTIVE_LASNA_RPC_URL: 'https://lasna-rpc.rnk.dev/',
     TIDEPOOL_PROFILE: 'pooled-testnet-003',
     BRAIN_PRIVATE_KEY: VALID_TEST_KEY,
+    BASE_BUILDER_CODE: 'bc_test',
     HERMIT_TREASURY_ADDRESS: VALID_TEST_ADDR,
     MIRRORED_VENUE_ADDRESS: VALID_TEST_ADDR,
     UNI_VAULT_ADDRESS: VALID_TEST_ADDR,

@@ -1,3 +1,4 @@
+import { LLM_PROVIDERS, PROVIDER_KEY_NAMES } from '@hermit/agent-core';
 import { z } from 'zod';
 
 const privateKeySchema = z
@@ -32,16 +33,30 @@ const apiEnvSchema = z
     BRAIN_PRIVATE_KEY: privateKeySchema,
     HERMIT_TREASURY_ADDRESS: evmAddressSchema,
     MIRRORED_VENUE_ADDRESS: evmAddressSchema,
+    INVEST_AUTOMATOR_ADDRESS: evmAddressSchema
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
     UNI_VAULT_ADDRESS: evmAddressSchema,
-    HERMIT_LLM_PROVIDER: z.enum([
-      'google',
-      'openrouter',
-      'openai',
-      'anthropic',
-    ]),
-    HERMIT_LLM_MODEL: z.string().min(1),
+    HERMIT_LLM_PROVIDER: z.enum(LLM_PROVIDERS),
+    HERMIT_LLM_MODEL: z.string().trim().min(1),
     GOOGLE_GENERATIVE_AI_API_KEY: optionalNonEmpty,
     OPENROUTER_API_KEY: optionalNonEmpty,
+    OPENAI_API_KEY: optionalNonEmpty,
+    ANTHROPIC_API_KEY: optionalNonEmpty,
+    BASE_MAINNET_RPC_URL: z.string().url().default('https://mainnet.base.org'),
+    BASE_BUILDER_CODE: z.string().regex(/^bc_[a-z0-9]+$/),
+    ERC8004_AGENT_ID: z
+      .string()
+      .regex(/^\d+$/)
+      .refine((id) => Number.isSafeInteger(Number(id)))
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    BASE_PROOF_START_BLOCK: z
+      .string()
+      .regex(/^\d+$/)
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    SQLITE_PATH: z.string().min(1).default('hermit.sqlite'),
     DEMO_BUYER_PRIVATE_KEY: privateKeySchema
       .optional()
       .or(z.literal('').transform(() => undefined)),
@@ -49,23 +64,12 @@ const apiEnvSchema = z
     PORT: z.coerce.number().int().min(1).max(65535),
   })
   .superRefine((env, ctx) => {
-    if (
-      env.HERMIT_LLM_PROVIDER === 'google' &&
-      !env.GOOGLE_GENERATIVE_AI_API_KEY
-    ) {
+    const key = PROVIDER_KEY_NAMES[env.HERMIT_LLM_PROVIDER];
+    if (!env[key]) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['GOOGLE_GENERATIVE_AI_API_KEY'],
-        message:
-          'GOOGLE_GENERATIVE_AI_API_KEY is required when HERMIT_LLM_PROVIDER=google',
-      });
-    }
-    if (env.HERMIT_LLM_PROVIDER === 'openrouter' && !env.OPENROUTER_API_KEY) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['OPENROUTER_API_KEY'],
-        message:
-          'OPENROUTER_API_KEY is required when HERMIT_LLM_PROVIDER=openrouter',
+        path: [key],
+        message: `${key} is required for the selected provider`,
       });
     }
   });
