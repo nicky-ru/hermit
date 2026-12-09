@@ -374,8 +374,8 @@ function createDirectViemClients(
 
 async function createHardhatKeystoreClients(): Promise<NetworkClients> {
   const { default: hre } = await import('hardhat');
-  const unichainConn = await hre.network.connect('unichainSepolia');
-  const lasnaConn = await hre.network.connect('reactiveLasna');
+  const unichainConn = await hre.network.getOrCreate('unichainSepolia');
+  const lasnaConn = await hre.network.getOrCreate('reactiveLasna');
 
   const unichainPublic = await unichainConn.viem.getPublicClient();
   const [unichainWallet] = await unichainConn.viem.getWalletClients();

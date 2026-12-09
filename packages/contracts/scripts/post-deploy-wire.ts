@@ -22,8 +22,10 @@ import {
   zeroAddress,
 } from 'viem';
 
-const COINBASE_STOCKS_URL = 'https://api.coinbase.com/v1/tokenized-stocks';
+const COINBASE_STOCKS_URL =
+  'https://api.coinbase.com/v1/tokenized-stocks?limit=100';
 const BASE_MAINNET_RPC_URL = 'https://mainnet.base.org';
+const MAX_STOCK_PAGES = 15;
 const WAD = 10n ** 18n;
 const ONE_DAY_SECONDS = 24n * 60n * 60n;
 const BOOTSTRAP_WEIGHTS_BPS = [2500, 2500, 2000, 2000] as const;
@@ -243,6 +245,9 @@ function extractStockItems(payload: unknown): Record<string, unknown>[] {
   }
   if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.tokens)) {
+      return obj.tokens as Record<string, unknown>[];
+    }
     if (Array.isArray(obj.data)) {
       return obj.data as Record<string, unknown>[];
     }
@@ -253,6 +258,14 @@ function extractStockItems(payload: unknown): Record<string, unknown>[] {
   throw new Error(
     'Unexpected response shape from Coinbase tokenized-stocks API',
   );
+}
+
+function extractNextPageToken(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') {
+    return undefined;
+  }
+  const token = (payload as Record<string, unknown>).next_page_token;
+  return typeof token === 'string' && token.length > 0 ? token : undefined;
 }
 
 function scaleDecimalString(
@@ -279,20 +292,62 @@ function scaleDecimalString(
   return scaled;
 }
 
-function findTickerRecord(
-  records: readonly Record<string, unknown>[],
-  ticker: string,
-): Record<string, unknown> {
-  const target = ticker.toLowerCase();
-  for (const item of records) {
-    const sym = String(item.symbol ?? item.ticker ?? '').toLowerCase();
-    if (sym === target) {
-      return item;
+async function fetchCoinbaseTrackedRecords(): Promise<
+  Map<string, Record<string, unknown>>
+> {
+  const found = new Map<string, Record<string, unknown>>();
+  const targetTickers = new Set(TRACKED_TICKERS.map((t) => t.toLowerCase()));
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < MAX_STOCK_PAGES; page += 1) {
+    const url = pageToken
+      ? `${COINBASE_STOCKS_URL}&page_token=${encodeURIComponent(pageToken)}`
+      : COINBASE_STOCKS_URL;
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Coinbase API failed with HTTP ${response.status}`);
+    }
+
+    const payload = await response.json();
+    for (const item of extractStockItems(payload)) {
+      const sym = String(item.symbol ?? item.ticker ?? '').toLowerCase();
+      if (targetTickers.has(sym) && !found.has(sym)) {
+        found.set(sym, item);
+      }
+    }
+
+    if (found.size === targetTickers.size) {
+      break;
+    }
+    pageToken = extractNextPageToken(payload);
+    if (!pageToken) {
+      break;
     }
   }
-  throw new Error(
-    `Ticker ${ticker} missing from Coinbase tokenized-stocks API`,
-  );
+
+  return found;
+}
+
+async function fetchBaseMainnetBlock(): Promise<bigint> {
+  const rpcRes = await fetch(BASE_MAINNET_RPC_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'eth_blockNumber',
+      params: [],
+    }),
+  });
+  if (!rpcRes.ok) {
+    throw new Error(`Base Mainnet RPC failed with HTTP ${rpcRes.status}`);
+  }
+
+  const rpcJson = (await rpcRes.json()) as { result?: string };
+  if (!rpcJson.result) {
+    throw new Error('Base Mainnet eth_blockNumber returned no result');
+  }
+  return BigInt(rpcJson.result);
 }
 
 async function fetchLiveMarketSnapshot(): Promise<{
@@ -300,40 +355,21 @@ async function fetchLiveMarketSnapshot(): Promise<{
   prices6Dec: bigint[];
   multipliers18Dec: bigint[];
 }> {
-  const [stocksRes, rpcRes] = await Promise.all([
-    fetch(COINBASE_STOCKS_URL),
-    fetch(BASE_MAINNET_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'eth_blockNumber',
-        params: [],
-      }),
-    }),
+  const [trackedMap, mainnetBlock] = await Promise.all([
+    fetchCoinbaseTrackedRecords(),
+    fetchBaseMainnetBlock(),
   ]);
 
-  if (!stocksRes.ok) {
-    throw new Error(`Coinbase API failed with HTTP ${stocksRes.status}`);
-  }
-  if (!rpcRes.ok) {
-    throw new Error(`Base Mainnet RPC failed with HTTP ${rpcRes.status}`);
-  }
-
-  const stocksJson = await stocksRes.json();
-  const rpcJson = (await rpcRes.json()) as { result?: string };
-  if (!rpcJson.result) {
-    throw new Error('Base Mainnet eth_blockNumber returned no result');
-  }
-
-  const mainnetBlock = BigInt(rpcJson.result);
-  const records = extractStockItems(stocksJson);
   const prices6Dec: bigint[] = [];
   const multipliers18Dec: bigint[] = [];
 
   for (const ticker of TRACKED_TICKERS) {
-    const item = findTickerRecord(records, ticker);
+    const item = trackedMap.get(ticker.toLowerCase());
+    if (!item) {
+      throw new Error(
+        `Ticker ${ticker} missing from Coinbase tokenized-stocks API`,
+      );
+    }
     const rawPrice = item.nav_price ?? item.navPrice ?? item.price;
     prices6Dec.push(scaleDecimalString(rawPrice, 6, `${ticker}.nav_price`));
     const rawMult = item.multiplier;
@@ -349,8 +385,8 @@ async function fetchLiveMarketSnapshot(): Promise<{
 
 async function connectHardhatClients(): Promise<HardhatClients> {
   const { default: hre } = await import('hardhat');
-  const baseConn = await hre.network.connect('baseSepolia');
-  const lasnaConn = await hre.network.connect('reactiveLasna');
+  const baseConn = await hre.network.getOrCreate('baseSepolia');
+  const lasnaConn = await hre.network.getOrCreate('reactiveLasna');
 
   const basePublic = await baseConn.viem.getPublicClient();
   const [baseWallet] = await baseConn.viem.getWalletClients();
