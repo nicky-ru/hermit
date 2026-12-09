@@ -13,6 +13,8 @@
     "keystore:list": "hardhat keystore list",
     "onboard:tidepool": "hardhat run scripts/onboard-tidepool.ts",
     "onboard:tidepool:dry-run": "tsx scripts/onboard-tidepool.ts --dry-run",
+    "post-deploy:wire": "hardhat run scripts/post-deploy-wire.ts",
+    "post-deploy:wire:dry-run": "tsx scripts/post-deploy-wire.ts --dry-run",
     "typecheck": "tsc --noEmit",
     "verify": "pnpm lint && pnpm test && pnpm build"
   },
