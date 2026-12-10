@@ -1,3 +1,4 @@
+import { waitUntil } from '@vercel/functions';
 import express from 'express';
 import { parseApiEnv } from './src/env.js';
 import { createRuntime } from './src/server.js';
@@ -8,7 +9,7 @@ let runtime: ReturnType<typeof createRuntime> | undefined;
 app.use(async (req, res, next) => {
   try {
     runtime ??= Promise.resolve().then(() =>
-      createRuntime(parseApiEnv(process.env)),
+      createRuntime(parseApiEnv(process.env), waitUntil),
     );
     const ready = await runtime;
     ready.app(req, res, next);

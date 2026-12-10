@@ -129,10 +129,12 @@ export function createCheckout({
   research,
   payments,
   store,
+  onConfirmed,
 }: {
   research: Service;
   payments: Payments;
   store: Store;
+  onConfirmed?: (payment: PaymentRecord) => void | Promise<void>;
 }) {
   const inFlight = new Map<
     string,
@@ -290,13 +292,25 @@ export function createCheckout({
         payer: authorization.from,
       },
     };
-    const saved = await store.savePayment(payment, intent.id);
+    const saved = await saveConfirmed(payment, intent.id);
     return authenticated(saved, intent)
       ? deliver(saved, true)
       : {
           status: 'rejected' as const,
           error: 'Payment belongs to another checkout',
         };
+  }
+
+  async function saveConfirmed(payment: PaymentRecord, checkoutId?: string) {
+    const saved = await store.savePayment(payment, checkoutId);
+    if (saved.written) {
+      try {
+        await onConfirmed?.(saved.payment);
+      } catch {
+        console.warn('Checkout follow-up failed', { paymentId: payment.id });
+      }
+    }
+    return saved.payment;
   }
 
   async function reject(
@@ -693,7 +707,6 @@ export function createCheckout({
         payer: record.fromAddress,
       },
     };
-    await store.savePayment(payment);
-    return deliver(payment, false);
+    return deliver(await saveConfirmed(payment), false);
   }
 }

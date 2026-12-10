@@ -446,7 +446,8 @@ export function openStore(path: string) {
         const existing = readPayment.get(record.id);
         if (existing) {
           const saved = json<PaymentRecord>(existing);
-          if (saved.settlement.success) return saved;
+          if (saved.settlement.success)
+            return { payment: saved, written: false };
         }
         insertPayment(record);
         if (record.settlement.success) {
@@ -466,7 +467,7 @@ export function openStore(path: string) {
             kind: 'payment',
           });
         }
-        return record;
+        return { payment: record, written: true };
       });
     },
     recordCommit(
