@@ -1,20 +1,30 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { x402Client } from '@x402/core/client';
 import { x402Facilitator } from '@x402/core/facilitator';
 import { x402ResourceServer } from '@x402/core/server';
-import type { Network } from '@x402/core/types';
+import type {
+  Network,
+  PaymentPayload,
+  PaymentRequirements,
+} from '@x402/core/types';
 import { toFacilitatorEvmSigner } from '@x402/evm';
 import { ExactEvmScheme as ClientExact } from '@x402/evm/exact/client';
 import { ExactEvmScheme as FacilitatorExact } from '@x402/evm/exact/facilitator';
 import { ExactEvmScheme as ServerExact } from '@x402/evm/exact/server';
 import {
   type Address,
+  concatHex,
   createPublicClient,
   createWalletClient,
+  encodeFunctionData,
   type Hex,
   http,
 } from 'viem';
-import { nonceManager, privateKeyToAccount } from 'viem/accounts';
+import { privateKeyToAccount } from 'viem/accounts';
 import { baseSepolia, unichainSepolia } from 'viem/chains';
+
+import type { Store } from './store.js';
+import { transactionJournal } from './transactions.js';
 
 export const baseNetwork = 'eip155:84532';
 export const unichainNetwork = 'eip155:1301';
@@ -28,7 +38,7 @@ export function createPaymentWallets(input: {
   baseRpc: string;
   unichainRpc: string;
 }) {
-  const account = privateKeyToAccount(input.key, { nonceManager });
+  const account = privateKeyToAccount(input.key);
   const makeWallet = (
     chain: typeof baseSepolia | typeof unichainSepolia,
     url: string,
@@ -58,8 +68,10 @@ export async function createX402(input: {
   base: { usdc: Address; recipient: Address };
   unichain: { usdc: Address; recipient: Address };
   demoBuyerKey?: Hex;
+  store?: Store;
 }) {
-  const { wallets } = input;
+  const { wallets, store } = input;
+  const paymentContext = new AsyncLocalStorage<string>();
   const facilitator = new x402Facilitator();
   const rails = [
     {
@@ -76,7 +88,16 @@ export async function createX402(input: {
     },
   ] as const;
 
-  for (const { network, wallet, reader } of rails) {
+  const journals = rails.map(
+    ({ wallet, reader }) => store && transactionJournal(store, wallet, reader),
+  );
+  for (const [index, { network, wallet, reader }] of rails.entries()) {
+    const journal = journals[index];
+    function operation(step: string) {
+      const id = paymentContext.getStore();
+      if (!id) throw new Error('Missing durable settlement operation');
+      return `payment:${id}:${step}`;
+    }
     const signer = toFacilitatorEvmSigner(
       {
         address: wallets.account.address,
@@ -86,8 +107,27 @@ export async function createX402(input: {
             args as Parameters<typeof reader.verifyTypedData>[0],
           ),
         getCode: reader.getCode,
-        writeContract: wallet.writeContract,
-        sendTransaction: wallet.sendTransaction,
+        writeContract: journal
+          ? (request) => {
+              const data = encodeFunctionData(request);
+              return journal.send(operation('settle'), {
+                to: request.address,
+                data: request.dataSuffix
+                  ? concatHex([data, request.dataSuffix])
+                  : data,
+              });
+            }
+          : wallet.writeContract,
+        sendTransaction: journal
+          ? (request) => {
+              if (!request.to || !request.data)
+                throw new Error('Invalid deployment request');
+              return journal.send(operation('deploy'), {
+                to: request.to,
+                data: request.data,
+              });
+            }
+          : wallet.sendTransaction,
         waitForTransactionReceipt: reader.waitForTransactionReceipt,
       },
       { confirmationTimeoutMs: 30_000 },
@@ -151,6 +191,15 @@ export async function createX402(input: {
 
   return {
     server,
+    settle: (payload: PaymentPayload, terms: PaymentRequirements, id: string) =>
+      paymentContext.run(id, () => server.settlePayment(payload, terms)),
+    async drain() {
+      const results = await Promise.allSettled(
+        journals.map((journal) => journal?.drain()),
+      );
+      if (results.some((result) => result.status === 'rejected'))
+        throw new Error('Payment transaction recovery is pending');
+    },
     buyer,
     requirements,
     reader: (network: Network) =>
@@ -161,4 +210,4 @@ export async function createX402(input: {
 export type Payments = Pick<
   Awaited<ReturnType<typeof createX402>>,
   'server' | 'buyer' | 'requirements' | 'reader'
->;
+> & { settle?: Awaited<ReturnType<typeof createX402>>['settle'] };

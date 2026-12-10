@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   buildEvidence,
   investigate,
@@ -37,7 +38,7 @@ function marksForGrading(snapshot: StockSnapshot): MarketMark[] {
 
 export function createResearch(input: {
   spec: StrategySpec;
-  model: LanguageModel;
+  model?: LanguageModel;
   aerodrome: AerodromeReader;
   store: Store;
   treasury: Treasury;
@@ -50,7 +51,6 @@ export function createResearch(input: {
   const clock = input.clock ?? (() => new Date());
   let cached: { snapshot: StockSnapshot; expiresAt: number } | undefined;
   let inFlight: Promise<StockSnapshot> | undefined;
-  let commits = Promise.resolve();
 
   async function collect(tickers: readonly string[], snapshot: StockSnapshot) {
     const cards = (
@@ -82,7 +82,6 @@ export function createResearch(input: {
         observedAt,
         isMarketOpen: isRegularMarketHours(now),
       };
-      store.grade(marksForGrading(marketSnapshot), observedAt);
       cached = { snapshot: marketSnapshot, expiresAt: now.getTime() + 15_000 };
       return marketSnapshot;
     })();
@@ -122,16 +121,21 @@ export function createResearch(input: {
 
   return {
     snapshot,
+    async grade() {
+      const market = await snapshot();
+      await store.grade(marksForGrading(market), market.observedAt);
+    },
     async signal(ticker: string) {
       const signal = await getSignal(ticker, await snapshot());
       if (!signal.nav || !signal.spot)
         throw new Error('Live NAV or Aerodrome spot unavailable');
       return {
         ...signal,
-        latestThesisHash: store.latestCall(true)?.thesisHash ?? null,
+        latestThesisHash: (await store.latestCall(true))?.thesisHash ?? null,
       };
     },
     async brief(id: string) {
+      if (!model) throw new Error('Research provider is unavailable');
       const market = await snapshot();
       const evidence = await collect(spec.basket, market);
       if (!evidence.cards.some((card) => card.metric === 'dislocation_bps')) {
@@ -142,8 +146,8 @@ export function createResearch(input: {
         aerodrome,
         lotUsdc: 0.25,
         trackRecordUrl: proofUrl,
-        trackRecord: (ticker, marketOpen) =>
-          store.grades(ticker, marketOpen).slice(0, 12),
+        trackRecord: async (ticker, marketOpen) =>
+          (await store.grades(ticker, marketOpen)).slice(0, 12),
       });
       const decision = await investigate(model, evidence, tools);
       const thesisHash = hashJson({ id, decision });
@@ -169,24 +173,31 @@ export function createResearch(input: {
           decision.action === 'UPDATE_WEIGHTS' ? { call, market } : undefined,
       };
     },
-    execute(update: { call: CallSnapshot; market: StockSnapshot }) {
+    async execute(update: { call: CallSnapshot; market: StockSnapshot }) {
       const { call, market } = update;
       const allocations = new Map(
         call.decision.allocations.map((item) => [item.ticker, item.weightBps]),
       );
-      const done = commits.then(() =>
-        treasury.commit(
+      const lease = 'treasury:commit';
+      const owner = randomUUID();
+      if (!(await store.claim(lease, owner, 300)))
+        throw new Error('Treasury commitment already in progress');
+      try {
+        return await treasury.commit(
           market,
           allocations,
           call.thesisHash,
           spec.targetTtlMinutes,
-        ),
+        );
+      } finally {
+        await store.release(lease, owner);
+      }
+    },
+    commitDeadline(call: CallSnapshot) {
+      return BigInt(
+        Math.floor(Date.parse(call.observedAt) / 1000) +
+          60 * spec.targetTtlMinutes,
       );
-      commits = done.then(
-        () => undefined,
-        () => undefined,
-      );
-      return done;
     },
     reconcileCommit(call: CallSnapshot, fromBlock: bigint) {
       const expiresAt = BigInt(
@@ -203,14 +214,19 @@ export function createResearch(input: {
           : Promise.resolve([]),
         treasury.proof(market).catch(() => null),
       ]);
-      const grades = store.gradesWithCalls();
-      const activity = store.activity();
+      const [grades, activity, calls, latestCall, history] = await Promise.all([
+        store.gradesWithCalls(),
+        store.activity(),
+        store.calls(),
+        store.latestCall(),
+        store.history(),
+      ]);
       return {
         strip,
         treasury: balance,
-        calls: store.calls(),
-        toolTrace: store.latestCall()?.decision.toolTrace ?? [],
-        transactionHistory: store.history(),
+        calls,
+        toolTrace: latestCall?.decision.toolTrace ?? [],
+        transactionHistory: history,
         grades,
         activity: {
           paidRequests: activity.paidRequests,

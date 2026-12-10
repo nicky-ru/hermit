@@ -9,7 +9,10 @@ export function createStockTools(input: {
   snapshot: StockSnapshot;
   aerodrome: Pick<AerodromeReader, 'quoteBuy'>;
   lotUsdc: number;
-  trackRecord: (ticker: string, isMarketOpen: boolean) => readonly Grade[];
+  trackRecord: (
+    ticker: string,
+    isMarketOpen: boolean,
+  ) => readonly Grade[] | Promise<readonly Grade[]>;
   trackRecordUrl: string;
   news?: (
     ticker: string,
@@ -128,8 +131,8 @@ export function createStockTools(input: {
       description:
         'Read Hermit’s graded outcomes for this ticker and the current market-hours regime.',
       inputSchema: tickerSchema,
-      execute({ ticker }) {
-        const grades = input.trackRecord(ticker, snapshot.isMarketOpen);
+      async execute({ ticker }) {
+        const grades = await input.trackRecord(ticker, snapshot.isMarketOpen);
         const origin = {
           observedAt: snapshot.observedAt,
           sourceUrl: input.trackRecordUrl,

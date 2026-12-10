@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   createModel,
   PROVIDER_KEY_NAMES,
@@ -18,10 +19,13 @@ import { createPublicClient, getAddress, type Hex, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import { createApp } from './app.js';
-import { type ApiEnv, parseApiEnv } from './env.js';
+import { createCheckout } from './checkout.js';
+import { type ApiEnv, parseApiEnv, writesAllowed } from './env.js';
 import { makeFeedbackSender } from './feedback.js';
+import { openPostgres } from './postgres.js';
 import { createResearch } from './research.js';
 import { openStore } from './store.js';
+import { transactionJournal } from './transactions.js';
 import { createTreasury, indexReactiveHistory } from './treasury.js';
 import { createPaymentWallets, createX402 } from './x402-facilitator.js';
 
@@ -35,24 +39,31 @@ export async function createRuntime(env: ApiEnv) {
     baseRpc: env.BASE_SEPOLIA_RPC_URL,
     unichainRpc: env.UNICHAIN_SEPOLIA_RPC_URL,
   });
-  const payments = await createX402({
-    wallets,
-    base: { usdc: tidepool.baseSepolia.usdc, recipient: treasuryAddress },
-    unichain: {
-      usdc: tidepool.unichainSepolia.usdc,
-      recipient: getAddress(env.UNI_VAULT_ADDRESS),
-    },
-    ...(env.DEMO_BUYER_PRIVATE_KEY
-      ? { demoBuyerKey: env.DEMO_BUYER_PRIVATE_KEY as Hex }
-      : {}),
-  });
-  const store = openStore(env.SQLITE_PATH);
+  const store = env.DATABASE_URL
+    ? await openPostgres(env.DATABASE_URL, env.HERMIT_DB_SCOPE)
+    : openStore(env.SQLITE_PATH);
+  const writesEnabled = writesAllowed(env);
+  const metadataUrl = env.ERC8004_METADATA_ORIGIN ?? env.PUBLIC_BASE_URL;
   try {
+    const payments = await createX402({
+      store,
+      wallets,
+      base: { usdc: tidepool.baseSepolia.usdc, recipient: treasuryAddress },
+      unichain: {
+        usdc: tidepool.unichainSepolia.usdc,
+        recipient: getAddress(env.UNI_VAULT_ADDRESS),
+      },
+      ...(writesEnabled && env.DEMO_BUYER_PRIVATE_KEY
+        ? { demoBuyerKey: env.DEMO_BUYER_PRIVATE_KEY as Hex }
+        : {}),
+    });
+
     const treasury = createTreasury({
       wallets,
       treasury: treasuryAddress,
       venue,
       tidepool,
+      transactions: transactionJournal(store, wallets.base, wallets.basePublic),
       builderCode: env.BASE_BUILDER_CODE,
       store,
       ...(env.BASE_PROOF_START_BLOCK !== undefined
@@ -68,27 +79,38 @@ export async function createRuntime(env: ApiEnv) {
         }),
       }),
     );
-    const model = createModel(
-      env.HERMIT_LLM_PROVIDER,
-      env.HERMIT_LLM_MODEL,
-      env[PROVIDER_KEY_NAMES[env.HERMIT_LLM_PROVIDER]] ?? '',
-    );
+    const providerKey = env[PROVIDER_KEY_NAMES[env.HERMIT_LLM_PROVIDER]];
+    const model =
+      writesEnabled && providerKey
+        ? createModel(
+            env.HERMIT_LLM_PROVIDER,
+            env.HERMIT_LLM_MODEL,
+            providerKey,
+          )
+        : undefined;
     const research = createResearch({
       spec,
-      model,
+      ...(model ? { model } : {}),
       aerodrome,
       store,
       treasury,
       proofUrl: new URL('/api/proof', env.PUBLIC_BASE_URL).href,
     });
     const identityId = env.ERC8004_AGENT_ID;
+    const checkout = createCheckout({ research, payments, store });
     const app = await createApp({
+      checkout,
+      writesEnabled,
+      metadataUrl,
+      feedbackUrl: env.ERC8004_FEEDBACK_ORIGIN ?? env.PUBLIC_BASE_URL,
+      vercelIngress:
+        env.VERCEL_ENV === 'preview' || env.VERCEL_ENV === 'production',
       publicUrl: env.PUBLIC_BASE_URL,
       basket: spec.basket,
       research,
       payments,
       store,
-      ...(env.DEMO_BUYER_PRIVATE_KEY
+      ...(writesEnabled && env.DEMO_BUYER_PRIVATE_KEY
         ? {
             submitFeedback: makeFeedbackSender({
               key: env.DEMO_BUYER_PRIVATE_KEY as Hex,
@@ -124,10 +146,8 @@ export async function createRuntime(env: ApiEnv) {
               });
               if (
                 tokenUri !==
-                new URL(
-                  '/.well-known/agent-registration.json',
-                  env.PUBLIC_BASE_URL,
-                ).href
+                new URL('/.well-known/agent-registration.json', metadataUrl)
+                  .href
               )
                 return null;
               const buyer = env.DEMO_BUYER_PRIVATE_KEY;
@@ -156,45 +176,58 @@ export async function createRuntime(env: ApiEnv) {
             },
           }),
     });
-    let maintenance: Promise<unknown> = Promise.resolve();
-    let running = false;
     const automator = env.INVEST_AUTOMATOR_ADDRESS
       ? getAddress(env.INVEST_AUTOMATOR_ADDRESS)
       : undefined;
-    function maintain() {
-      if (running) return;
-      running = true;
-      maintenance = Promise.allSettled([
-        Promise.resolve().then(() =>
-          store.pruneExpiredAuthorizations(Math.floor(Date.now() / 1000)),
-        ),
-        research.snapshot(),
-        treasury.indexHistory(),
-        ...(automator
-          ? [
-              indexReactiveHistory({
-                rpc: env.REACTIVE_LASNA_RPC_URL,
-                automator,
-                store,
-              }),
-            ]
-          : []),
-      ]).finally(() => {
-        running = false;
-      });
-    }
-    maintain();
-    const timer = setInterval(maintain, 60_000).unref();
+    const feedbackJournal =
+      env.DEMO_BUYER_PRIVATE_KEY &&
+      transactionJournal(
+        store,
+        createPaymentWallets({
+          key: env.DEMO_BUYER_PRIVATE_KEY as Hex,
+          baseRpc: env.BASE_SEPOLIA_RPC_URL,
+          unichainRpc: env.UNICHAIN_SEPOLIA_RPC_URL,
+        }).base,
+        wallets.basePublic,
+      );
     return {
       app,
-      async close() {
-        clearInterval(timer);
-        await maintenance;
-        store.close();
+      async maintain() {
+        if (env.HERMIT_MAINTENANCE_ENABLED === '0') return;
+        const owner = randomUUID();
+        if (!(await store.claim('maintenance', owner, 120))) return;
+        try {
+          const results = await Promise.allSettled([
+            store.pruneExpiredAuthorizations(Math.floor(Date.now() / 1000)),
+            research.grade(),
+            treasury.indexHistory(),
+            ...(automator
+              ? [
+                  indexReactiveHistory({
+                    rpc: env.REACTIVE_LASNA_RPC_URL,
+                    automator,
+                    store,
+                  }),
+                ]
+              : []),
+            ...(writesEnabled
+              ? [
+                  checkout.maintain(),
+                  payments.drain(),
+                  feedbackJournal ? feedbackJournal.drain() : undefined,
+                ]
+              : []),
+          ]);
+          if (results.some((result) => result.status === 'rejected'))
+            throw new Error('A maintenance task did not finish');
+        } finally {
+          await store.release('maintenance', owner);
+        }
       },
+      close: () => store.close(),
     };
   } catch (error) {
-    store.close();
+    await store.close();
     throw error;
   }
 }

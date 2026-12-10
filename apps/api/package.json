@@ -9,7 +9,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "start": "node --import tsx --env-file-if-exists=../../.env src/server.ts",
-    "test:integration": "vitest run --config vitest.integration.config.ts"
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "worker": "node --import tsx --env-file-if-exists=../../.env src/worker.ts",
+    "metadata:build": "node --import tsx scripts/static-registration.ts",
+    "db": "node --import tsx scripts/database.ts"
   },
   "dependencies": {
     "@hermit/agent-core": "workspace:*",
@@ -17,13 +20,20 @@
     "@x402/core": "^2.33.0",
     "@x402/evm": "^2.33.0",
     "ai": "^6.0.343",
+    "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
+    "pg": "^8.23.1",
     "tsx": "^4.23.15",
     "viem": "^2.58.10",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
+    "@types/pg": "^8.23.1",
     "typescript": "^5.8.3"
-  }
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "packageManager": "pnpm@12.21.0"
 }

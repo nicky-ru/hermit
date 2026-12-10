@@ -5,7 +5,9 @@ import {
 } from '@hermit/base-stocks';
 import {
   type Address,
+  concatHex,
   createPublicClient,
+  encodeFunctionData,
   erc20Abi,
   formatUnits,
   getAddress,
@@ -21,6 +23,7 @@ import {
   zeroHash,
 } from 'viem';
 import type { Store, TxRecord } from './store.js';
+import type { transactionJournal } from './transactions.js';
 import { baseNetwork, type createPaymentWallets } from './x402-facilitator.js';
 
 const treasuryAbi = parseAbi([
@@ -49,7 +52,7 @@ const callback = parseAbiItem(
   'event CallbackRequested(uint256 indexed chainId, address indexed recipient, uint256 indexed triggerTopic0, uint256 sourceTxHash)',
 );
 
-export function realizedPnl(trades: ReturnType<Store['trades']>) {
+export function realizedPnl(trades: Awaited<ReturnType<Store['trades']>>) {
   const assets = new Map<string, { balance: bigint; basis: bigint }>();
   let realized = 0n;
   for (const trade of trades) {
@@ -83,7 +86,7 @@ export async function indexReactiveHistory(input: {
   const safeHeight = await client.getBlockNumber();
   const toBlock = safeHeight > 3n ? safeHeight - 3n : safeHeight;
   const name = `lasna:${automator.toLowerCase()}`;
-  const cursor = store.cursor(name);
+  const cursor = await store.cursor(name);
   const fromBlock = cursor ?? (toBlock > 199n ? toBlock - 199n : 0n);
   if (fromBlock > toBlock) return;
   const end = fromBlock + 199n < toBlock ? fromBlock + 199n : toBlock;
@@ -94,7 +97,7 @@ export async function indexReactiveHistory(input: {
     toBlock: end,
     strict: true,
   });
-  store.saveHistory(
+  await store.saveHistory(
     name,
     end + 1n,
     logs.map((log) => ({
@@ -123,6 +126,7 @@ export function createTreasury(input: {
   builderCode: string;
   store: Pick<Store, 'cursor' | 'saveHistory' | 'fundingUsdc' | 'trades'>;
   proofStartBlock?: bigint;
+  transactions?: ReturnType<typeof transactionJournal>;
 }) {
   const {
     wallets: { base: wallet, basePublic: client },
@@ -132,6 +136,7 @@ export function createTreasury(input: {
     store,
   } = input;
   const dataSuffix = builderCodeSuffix(input.builderCode);
+  const journal = input.transactions;
   const usdc = tidepool.baseSepolia.usdc;
   const targetContract = { address: treasury, abi: treasuryAbi } as const;
   const cursorName = `base:${treasury.toLowerCase()}:${input.proofStartBlock ?? 'recent'}`;
@@ -290,11 +295,14 @@ export function createTreasury(input: {
         netFundingUsdc: (-log.args.value).toString(),
       });
     }
-    txs.sort(
-      (a, b) =>
-        Number(a.block) - Number(b.block) ||
-        (a.logIndex ?? 0) - (b.logIndex ?? 0),
-    );
+    txs.sort((a, b) => {
+      const difference = BigInt(a.block ?? '0') - BigInt(b.block ?? '0');
+      return difference !== 0n
+        ? difference < 0n
+          ? -1
+          : 1
+        : (a.logIndex ?? 0) - (b.logIndex ?? 0);
+    });
     return txs;
   }
 
@@ -305,6 +313,7 @@ export function createTreasury(input: {
       thesisHash: Hex,
       ttlMinutes: number,
     ) {
+      await journal?.flush();
       const { target, tickers } = await getCurrentTarget();
       if (target.thesisHash === thesisHash) {
         const logs = await client.getLogs({
@@ -375,7 +384,7 @@ export function createTreasury(input: {
         ],
       } as const;
       await client.simulateContract({ ...commit, account: wallet.account });
-      const synced = await wallet.writeContract({
+      const sync = {
         address: venue,
         abi: venueAbi,
         functionName: 'syncPrices',
@@ -386,9 +395,20 @@ export function createTreasury(input: {
           prices.map(({ multiplier }) => multiplier),
           snapshot.blockNumber,
         ],
-      });
+      } as const;
+      const synced = journal
+        ? await journal.send(`commit:${thesisHash}:prices`, {
+            to: venue,
+            data: concatHex([encodeFunctionData(sync), dataSuffix]),
+          })
+        : await wallet.writeContract(sync);
       await requireSuccess(synced);
-      const hash = await wallet.writeContract(commit);
+      const hash = journal
+        ? await journal.send(`commit:${thesisHash}:weights`, {
+            to: treasury,
+            data: concatHex([encodeFunctionData(commit), dataSuffix]),
+          })
+        : await wallet.writeContract(commit);
       const receipt = await requireSuccess(hash);
       const event = parseEventLogs({
         abi: [committed],
@@ -397,11 +417,11 @@ export function createTreasury(input: {
         ),
         strict: true,
       }).find((log) => log.args.thesisHash === thesisHash);
+      if (!event)
+        throw new Error('Commitment event missing from treasury receipt');
       return [
         { network: baseNetwork, kind: 'priceSync', hash: synced },
-        event
-          ? commitment(event)
-          : { network: baseNetwork, kind: 'weightsCommitted', hash },
+        commitment(event),
       ] satisfies TxRecord[];
     },
 
@@ -435,7 +455,7 @@ export function createTreasury(input: {
       const latest = await client.getBlockNumber({ cacheTime: 0 });
       const safe = latest > 5n ? latest - 5n : latest;
       let start =
-        store.cursor(cursorName) ??
+        (await store.cursor(cursorName)) ??
         input.proofStartBlock ??
         (safe > 199n ? safe - 199n : 0n);
       for (let batch = 0; batch < 10 && start <= safe; batch++) {
@@ -443,13 +463,13 @@ export function createTreasury(input: {
         const toBlock = start + 199n < safe ? start + 199n : safe;
         const txs = await scanHistory(fromBlock, toBlock);
         start = toBlock + 1n;
-        store.saveHistory(cursorName, start, txs);
+        await store.saveHistory(cursorName, start, txs);
       }
     },
 
     async proof(snapshot: StockSnapshot | null) {
       const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
-      const cursor = store.cursor(cursorName);
+      const cursor = await store.cursor(cursorName);
       const indexedBlock = cursor === undefined ? undefined : cursor - 1n;
       const historyComplete =
         input.proofStartBlock !== undefined &&
@@ -461,8 +481,8 @@ export function createTreasury(input: {
         historyComplete && indexedBlock !== undefined
           ? {
               blockNumber: indexedBlock,
-              funding: store.fundingUsdc(treasury),
-              realized: realizedPnl(store.trades(treasury)),
+              funding: await store.fundingUsdc(treasury, indexedBlock),
+              realized: realizedPnl(await store.trades(treasury, indexedBlock)),
             }
           : null;
 

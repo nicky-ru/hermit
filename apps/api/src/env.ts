@@ -24,6 +24,42 @@ const optionalNonEmpty = z
   .optional()
   .or(z.literal('').transform(() => undefined));
 
+const postgresUrl = z
+  .string()
+  .url()
+  .refine((value) => {
+    const url = new URL(value);
+    return (
+      ['postgres:', 'postgresql:'].includes(url.protocol) &&
+      Boolean(url.hostname && url.username)
+    );
+  });
+const secureOrigin = z
+  .string()
+  .url()
+  .refine((value) => {
+    const url = new URL(value);
+    return (
+      url.protocol === 'https:' &&
+      url.pathname === '/' &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    );
+  });
+
+export function writesAllowed(env: {
+  HERMIT_WRITES_ENABLED?: '0' | '1' | undefined;
+  VERCEL_ENV?: string | undefined;
+  DATABASE_URL?: string | undefined;
+}) {
+  return (
+    env.HERMIT_WRITES_ENABLED === '1' ||
+    (!env.VERCEL_ENV && !env.DATABASE_URL && env.HERMIT_WRITES_ENABLED !== '0')
+  );
+}
+
 const apiEnvSchema = z
   .object({
     BASE_SEPOLIA_RPC_URL: z.string().url(),
@@ -61,11 +97,43 @@ const apiEnvSchema = z
       .optional()
       .or(z.literal('').transform(() => undefined)),
     PUBLIC_BASE_URL: z.string().url(),
-    PORT: z.coerce.number().int().min(1).max(65535),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+    DATABASE_URL: postgresUrl
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    HERMIT_DB_SCOPE: z
+      .enum(['development', 'preview', 'production'])
+      .default('development'),
+    VERCEL_ENV: z.enum(['development', 'preview', 'production']).optional(),
+    HERMIT_WRITES_ENABLED: z.enum(['0', '1']).optional(),
+    HERMIT_MAINTENANCE_ENABLED: z.enum(['0', '1']).optional(),
+    ERC8004_METADATA_ORIGIN: secureOrigin
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    ERC8004_FEEDBACK_ORIGIN: secureOrigin
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
   })
   .superRefine((env, ctx) => {
+    if (env.VERCEL_ENV === 'preview' || env.VERCEL_ENV === 'production') {
+      if (!env.DATABASE_URL || env.HERMIT_DB_SCOPE !== env.VERCEL_ENV) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['DATABASE_URL'],
+          message:
+            'A Postgres ledger scoped to this deployment environment is required',
+        });
+      }
+      if (!secureOrigin.safeParse(env.PUBLIC_BASE_URL).success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['PUBLIC_BASE_URL'],
+          message: 'An HTTPS public origin is required on Vercel',
+        });
+      }
+    }
     const key = PROVIDER_KEY_NAMES[env.HERMIT_LLM_PROVIDER];
-    if (!env[key]) {
+    if (writesAllowed(env) && !env[key]) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: [key],
@@ -82,5 +150,12 @@ export type ApiEnv = z.infer<typeof apiEnvSchema>;
 export function parseApiEnv(
   rawEnv: Record<string, string | undefined>,
 ): ApiEnv {
-  return apiEnvSchema.parse(rawEnv);
+  return apiEnvSchema.parse({
+    ...rawEnv,
+    PUBLIC_BASE_URL:
+      rawEnv.PUBLIC_BASE_URL ||
+      (rawEnv.VERCEL_ENV === 'preview' && rawEnv.VERCEL_URL
+        ? `https://${rawEnv.VERCEL_URL}`
+        : undefined),
+  });
 }

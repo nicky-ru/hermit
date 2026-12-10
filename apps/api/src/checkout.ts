@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomUUID } from 'node:crypto';
 import type { StockSnapshot } from '@hermit/base-stocks';
 import type {
   Network,
@@ -11,6 +12,7 @@ import { z } from 'zod';
 import type { Research } from './research.js';
 import { recoverSettlement } from './settlement.js';
 import type {
+  CallSnapshot,
   CheckoutIntent,
   PaymentRecord,
   Store,
@@ -61,7 +63,8 @@ export class ApiError extends Error {
 export type Service = Pick<
   Research,
   'signal' | 'brief' | 'execute' | 'proof' | 'reconcileCommit'
->;
+> &
+  Partial<Pick<Research, 'commitDeadline'>>;
 
 export interface Checkout {
   readonly tier: 'signal' | 'brief';
@@ -131,7 +134,29 @@ export function createCheckout({
   payments: Payments;
   store: Store;
 }) {
-  const inFlight = new Map<string, Promise<Purchase>>();
+  const inFlight = new Map<
+    string,
+    { fingerprint: string; retryDigest: string; result: Promise<Purchase> }
+  >();
+
+  const leaseSeconds = 45;
+  const activeClaim = new AsyncLocalStorage<() => Promise<boolean>>();
+
+  async function assertClaim() {
+    if (!(await activeClaim.getStore()?.()))
+      throw new ApiError(
+        503,
+        'Checkout lease expired. Retry with the same key',
+      );
+  }
+
+  async function saveIntent(
+    intent: CheckoutIntent,
+    previouslyUnsigned = false,
+  ) {
+    await assertClaim();
+    return store.saveCheckout(intent, previouslyUnsigned);
+  }
 
   async function prepare(
     checkout: Checkout,
@@ -168,6 +193,7 @@ export function createCheckout({
     record: PaymentRecord,
     mayStartCommit: boolean,
   ): Promise<Purchase> {
+    if (record.commitExpired) return pendingCommit(record, 'expired');
     if (!record.update || record.commitState === 'recorded')
       return { status: 'paid', payment: record };
     const { call, market } = record.update;
@@ -178,12 +204,22 @@ export function createCheckout({
           call,
           BigInt(record.commitAttemptBlock),
         );
+        if (!txs && (await isCommitExpired(call))) {
+          await store.expireCommit(record.id);
+          return pendingCommit(record, 'expired');
+        }
+        if (!txs && mayStartCommit && record.durableCommit)
+          txs = await research.execute({ call, market: asMarket(market) });
       } else if (mayStartCommit) {
         const base = payments.reader(baseNetwork);
         if (!base) throw new Error('Base reader is unavailable');
         const block = await base.getBlockNumber({ cacheTime: 0 });
-        if (store.claimCommit(record.id, block)) {
-          record = { ...record, commitAttemptBlock: block.toString() };
+        if (await store.claimCommit(record.id, block)) {
+          record = {
+            ...record,
+            durableCommit: true,
+            commitAttemptBlock: block.toString(),
+          };
           txs = await research.execute({ call, market: asMarket(market) });
         }
       }
@@ -197,17 +233,33 @@ export function createCheckout({
             commitment: { status: 'committed', txHash: commitTx },
           },
         };
-        store.recordCommit(payment, { ...call, commitTx }, txs);
+        await store.recordCommit(payment, { ...call, commitTx }, txs);
         return { status: 'paid', payment };
       }
     } catch {
       // A failed RPC read or uncertain write leaves the paid brief available for read-only recovery.
     }
+    return pendingCommit(record, 'pending');
+  }
+
+  async function isCommitExpired(call: CallSnapshot) {
+    const deadline = research.commitDeadline?.(call);
+    if (deadline === undefined) return false;
+    const head = await payments
+      .reader(baseNetwork)
+      ?.getBlock({ blockTag: 'latest' });
+    return head !== undefined && head.timestamp > deadline + 120n;
+  }
+
+  function pendingCommit(
+    record: PaymentRecord,
+    status: 'pending' | 'expired',
+  ): Purchase {
     return {
       status: 'paid',
       payment: {
         ...record,
-        body: { ...(record.body as object), commitment: { status: 'pending' } },
+        body: { ...(record.body as object), commitment: { status } },
       },
     };
   }
@@ -219,7 +271,7 @@ export function createCheckout({
     );
   }
 
-  function settleConfirmed(intent: CheckoutIntent, hash: Hex) {
+  async function settleConfirmed(intent: CheckoutIntent, hash: Hex) {
     const { authorization, prepared } = intent;
     if (!authorization || !prepared)
       throw new Error('Missing prepared checkout');
@@ -238,7 +290,7 @@ export function createCheckout({
         payer: authorization.from,
       },
     };
-    const saved = store.savePayment(payment, intent.id);
+    const saved = await store.savePayment(payment, intent.id);
     return authenticated(saved, intent)
       ? deliver(saved, true)
       : {
@@ -247,11 +299,14 @@ export function createCheckout({
         };
   }
 
-  function reject(intent: CheckoutIntent, error: string): Purchase {
+  async function reject(
+    intent: CheckoutIntent,
+    error: string,
+  ): Promise<Purchase> {
     const authorization = intent.authorization;
     if (authorization) {
       const { payload: _payload, ...metadata } = authorization;
-      store.saveCheckout({
+      await saveIntent({
         ...intent,
         authorization: metadata,
         failure: error,
@@ -283,7 +338,7 @@ export function createCheckout({
         return outcome.status;
       case 'pending':
         if (outcome.scanFrom !== undefined && outcome.scanFrom !== scanFrom) {
-          store.saveCheckout({ ...intent, scanFrom: outcome.scanFrom });
+          await saveIntent({ ...intent, scanFrom: outcome.scanFrom });
         }
         return pending(transaction, authorization);
     }
@@ -310,7 +365,7 @@ export function createCheckout({
     if (!reader) throw new ApiError(503, 'Payment network unavailable');
     const block = await reader.getBlock({ blockTag: 'latest' });
     const ready = { ...intent, prepared, scanFrom: block.number.toString() };
-    store.saveCheckout(ready);
+    await saveIntent(ready);
     return ready;
   }
 
@@ -320,7 +375,7 @@ export function createCheckout({
   ): Promise<Purchase> {
     const { authorization } = intent;
     if (!authorization) throw new Error('Missing checkout authorization');
-    const payment = store.payment(authorization.id);
+    const payment = await store.payment(authorization.id);
     if (payment?.settlement.success) {
       return authenticated(payment, intent)
         ? deliver(payment, true)
@@ -344,13 +399,15 @@ export function createCheckout({
     }
 
     // The verified authorization and prepared result are durable before this call can broadcast.
-    const settlement = await payments.server
-      .settlePayment(payload, terms)
-      .catch(() => null);
+    await assertClaim();
+    const settlement = await (payments.settle
+      ? payments.settle(payload, terms, authorization.id)
+      : payments.server.settlePayment(payload, terms)
+    ).catch(() => null);
     const hash = hashSchema.safeParse(settlement?.transaction);
     if (hash.success) {
       intent = { ...intent, transaction: hash.data };
-      store.saveCheckout(intent);
+      await saveIntent(intent);
       const recovery = await reconcile(intent);
       return recovery === 'unused'
         ? pending(intent.transaction, authorization)
@@ -385,13 +442,13 @@ export function createCheckout({
     };
   }
 
-  function attachAuthorization(
+  async function attachAuthorization(
     intent: CheckoutIntent,
     authorization: NonNullable<CheckoutIntent['authorization']>,
   ) {
     const signed = { ...intent, authorization };
-    if (store.saveCheckout(signed, true)) return signed;
-    const existing = store.checkout(intent.id);
+    if (await saveIntent(signed, true)) return signed;
+    const existing = await store.checkout(intent.id);
     if (!existing?.authorization)
       throw new Error('Missing reserved authorization');
     return existing;
@@ -402,38 +459,67 @@ export function createCheckout({
     fingerprint: string,
     retryDigest: string,
     resource: string,
-    admit: () => void,
+    admit: () => void | Promise<void>,
     run: (intent: CheckoutIntent) => Promise<Purchase>,
   ) {
-    let intent = store.checkout(id);
-    if (!intent) {
-      admit();
-      store.reserveCheckout({
-        id,
-        fingerprint,
-        retryDigest,
-        resource,
-        receivedAt: new Date().toISOString(),
-      });
-      intent = store.checkout(id);
-    }
-    if (
-      !intent ||
-      intent.fingerprint !== fingerprint ||
-      intent.retryDigest !== retryDigest
-    ) {
-      throw new ApiError(
-        409,
-        'Payment retry key is already bound to another checkout',
-      );
-    }
     const prior = inFlight.get(id);
-    if (prior) return prior;
-    const result = run(intent).finally(() => {
-      inFlight.delete(id);
+    if (
+      prior &&
+      prior.fingerprint === fingerprint &&
+      prior.retryDigest === retryDigest
+    )
+      return prior.result;
+    const result = exclusive(id, async () => {
+      let intent = await store.checkout(id);
+      if (!intent) {
+        const sameKey = await store.checkoutForRetry(retryDigest);
+        if (sameKey && sameKey.id !== id)
+          throw new ApiError(
+            409,
+            'Payment retry key is already bound to another checkout',
+          );
+        await admit();
+        await assertClaim();
+        await store.reserveCheckout({
+          id,
+          fingerprint,
+          retryDigest,
+          resource,
+          receivedAt: new Date().toISOString(),
+        });
+        intent = await store.checkout(id);
+      }
+      if (
+        !intent ||
+        intent.fingerprint !== fingerprint ||
+        intent.retryDigest !== retryDigest
+      )
+        throw new ApiError(
+          409,
+          'Payment retry key is already bound to another checkout',
+        );
+      return run(intent);
+    }).finally(() => {
+      if (inFlight.get(id)?.result === result) inFlight.delete(id);
     });
-    inFlight.set(id, result);
+    if (!prior) inFlight.set(id, { fingerprint, retryDigest, result });
     return result;
+  }
+
+  async function exclusive(id: string, run: () => Promise<Purchase>) {
+    const name = `checkout:${id}`;
+    const owner = randomUUID();
+    if (!(await store.claim(name, owner, leaseSeconds))) return pending();
+    const renew = () => Promise.resolve(store.renew(name, owner, leaseSeconds));
+    const heartbeat = setInterval(() => {
+      void renew().catch(() => false);
+    }, 15_000).unref();
+    try {
+      return await activeClaim.run(renew, run);
+    } finally {
+      clearInterval(heartbeat);
+      await store.release(name, owner);
+    }
   }
 
   return {
@@ -451,8 +537,8 @@ export function createCheckout({
         });
       }
       const retryDigest = digest(retryKey);
-      const existing = store.checkout(authorization.id);
-      const previous = store.payment(authorization.id);
+      const existing = await store.checkout(authorization.id);
+      const previous = await store.payment(authorization.id);
       if (
         previous &&
         (previous.retryDigest !== retryDigest ||
@@ -489,7 +575,7 @@ export function createCheckout({
         checkout.path,
         () => {},
         async (intent) => {
-          const prior = store.payment(authorization.id);
+          const prior = await store.payment(authorization.id);
           if (prior && !authenticated(prior, intent))
             return { status: 'rejected', error: 'Invalid payment retry' };
           if (prior?.settlement.success)
@@ -497,19 +583,59 @@ export function createCheckout({
           if (!intent.authorization) {
             // Legacy pending rows already have a transaction hash but no durable scan window.
             if (prior) return recoverLegacy(prior, authorization);
-            intent = attachAuthorization(intent, authorization);
+            intent = await attachAuthorization(intent, authorization);
           }
           return advance(intent, checkout);
         },
       );
     },
 
+    async retry(
+      checkout: Checkout,
+      retryKey: string,
+    ): Promise<Purchase | undefined> {
+      const intent = await store.checkoutForRetry(digest(retryKey));
+      if (
+        !intent ||
+        intent.resource !== checkout.path ||
+        intent.id.startsWith('demo:')
+      )
+        return undefined;
+      if (intent.authorization)
+        return exclusive(intent.id, async () => {
+          const current = await store.checkout(intent.id);
+          return current?.authorization
+            ? advance(current, checkout)
+            : pending();
+        });
+      const payment = await store.payment(intent.id);
+      if (payment?.settlement.success && authenticated(payment, intent))
+        return deliver(payment, false);
+      return pending();
+    },
+    async maintain() {
+      for (const intent of await store.pendingCheckouts()) {
+        await exclusive(intent.id, async () => {
+          const current = await store.checkout(intent.id);
+          if (!current?.prepared || current.failure) return pending();
+          const ticker = current.resource.startsWith('/x402/signal/')
+            ? current.resource.slice('/x402/signal/'.length)
+            : undefined;
+          return advance(current, {
+            path: current.resource,
+            ...(ticker ? { tier: 'signal', ticker } : { tier: 'brief' }),
+          });
+        });
+      }
+      for (const payment of await store.pendingCommits())
+        await deliver(payment, true);
+    },
     demo(
       checkout: Checkout,
       network: Network,
       retryKey: string,
       describe: () => Promise<PaymentRequired>,
-      admit: () => void,
+      admit: () => void | Promise<void>,
     ) {
       const retryDigest = digest(retryKey);
       return reuse(
@@ -533,7 +659,7 @@ export function createCheckout({
             const authorization = authorizationFor(payload, challenge);
             if (!authorization)
               throw new Error('Invalid demo buyer authorization');
-            intent = attachAuthorization(intent, authorization);
+            intent = await attachAuthorization(intent, authorization);
           }
           return advance(intent, checkout);
         },
@@ -567,7 +693,7 @@ export function createCheckout({
         payer: record.fromAddress,
       },
     };
-    store.savePayment(payment);
+    await store.savePayment(payment);
     return deliver(payment, false);
   }
 }
