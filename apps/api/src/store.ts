@@ -36,6 +36,8 @@ export interface PaymentRecord {
   readonly settlement: SettleResponse;
   readonly commitState: 'none' | 'pending' | 'recorded';
   readonly commitAttemptBlock?: string;
+  readonly commitExpired?: boolean;
+  readonly durableCommit?: boolean;
   readonly call?: CallSnapshot;
   readonly update?: { call: CallSnapshot; market: string };
 }
@@ -63,7 +65,7 @@ export interface CheckoutIntent {
   readonly failure?: string;
 }
 
-interface SignedFeedback {
+export interface SignedFeedback {
   hash: Hex;
   serialized: Hex;
   nonce: number;
@@ -116,6 +118,7 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS checkout_intents (
       id TEXT PRIMARY KEY, authorization_id TEXT UNIQUE, valid_before INTEGER, data TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS checkout_retry ON checkout_intents (json_extract(data, '$.retryDigest'));
     CREATE TABLE IF NOT EXISTS calls (
       id TEXT PRIMARY KEY, observed_at TEXT NOT NULL, market_open INTEGER NOT NULL, data TEXT NOT NULL
     );
@@ -131,15 +134,27 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS feedback_submissions (
       payment_id TEXT PRIMARY KEY REFERENCES payments(id), data TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS purchase_limits (minute INTEGER NOT NULL, buyer TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (minute, buyer));
+    CREATE TABLE IF NOT EXISTS signed_transactions (
+      operation TEXT PRIMARY KEY, chain_id INTEGER NOT NULL, signer TEXT NOT NULL, nonce INTEGER NOT NULL,
+      hash TEXT NOT NULL, serialized TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (chain_id, signer, nonce)
+    );
+    CREATE TABLE IF NOT EXISTS feedback_metadata (
+      payment_id TEXT NOT NULL REFERENCES payments(id), rating INTEGER NOT NULL,
+      uri TEXT NOT NULL UNIQUE, json TEXT NOT NULL, PRIMARY KEY (payment_id)
+    );
     CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, next_block TEXT NOT NULL);
   `);
 
   const readCheckout = db.prepare(
     'SELECT data FROM checkout_intents WHERE id = ?',
   );
-  const reserveCheckout = db.prepare(
-    'INSERT OR IGNORE INTO checkout_intents (id, data) VALUES (?, ?)',
-  );
+  const reserveCheckout =
+    db.prepare(`INSERT OR IGNORE INTO checkout_intents (id, data)
+    SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM checkout_intents WHERE json_extract(data, '$.retryDigest') = ?)`);
+
   const writeCheckout = db.prepare(
     `UPDATE checkout_intents SET authorization_id = ?, valid_before = ?, data =
       CASE WHEN CAST(? AS INTEGER) <= unixepoch()
@@ -156,9 +171,9 @@ export function openStore(path: string) {
   const readPayment = db.prepare('SELECT data FROM payments WHERE id = ?');
   const writePayment =
     db.prepare(`INSERT INTO payments (id, tx_hash, network, data) VALUES (?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET data = excluded.data`);
+    ON CONFLICT(id) DO UPDATE SET data = excluded.data, tx_hash = excluded.tx_hash`);
   const claimCommit =
-    db.prepare(`UPDATE payments SET data = json_set(data, '$.commitAttemptBlock', ?)
+    db.prepare(`UPDATE payments SET data = json_set(data, '$.commitAttemptBlock', ?, '$.durableCommit', json('true'))
     WHERE id = ? AND json_extract(data, '$.commitState') = 'pending'
     AND json_extract(data, '$.commitAttemptBlock') IS NULL`);
   const writeCall = db.prepare(
@@ -175,7 +190,9 @@ export function openStore(path: string) {
   );
   const writeCursor =
     db.prepare(`INSERT INTO cursors VALUES (?, ?) ON CONFLICT(name)
-    DO UPDATE SET next_block = excluded.next_block`);
+    DO UPDATE SET next_block = excluded.next_block
+    WHERE length(excluded.next_block) > length(cursors.next_block)
+       OR (length(excluded.next_block) = length(cursors.next_block) AND excluded.next_block > cursors.next_block)`);
 
   const readGrades =
     db.prepare(`SELECT g.data, g.call_id FROM grades g JOIN calls c ON c.id = g.call_id
@@ -250,12 +267,140 @@ export function openStore(path: string) {
 
   return {
     close: () => db.close(),
+    claim(name: string, owner: string, seconds: number) {
+      return (
+        db
+          .prepare(`INSERT INTO leases VALUES (?, ?, unixepoch() + ?)
+        ON CONFLICT(name) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+        WHERE leases.expires_at <= unixepoch()`)
+          .run(name, owner, seconds).changes === 1
+      );
+    },
+    renew(name: string, owner: string, seconds: number) {
+      return (
+        db
+          .prepare(`UPDATE leases SET expires_at = unixepoch() + ?
+        WHERE name = ? AND owner = ? AND expires_at > unixepoch()`)
+          .run(seconds, name, owner).changes === 1
+      );
+    },
+    release(name: string, owner: string) {
+      db.prepare('DELETE FROM leases WHERE name = ? AND owner = ?').run(
+        name,
+        owner,
+      );
+    },
+    admitPurchase(buyer: string) {
+      return transaction(() => {
+        const minute = Math.floor(Date.now() / 60_000);
+        db.prepare('DELETE FROM purchase_limits WHERE minute < ?').run(minute);
+        const counts = db
+          .prepare(`SELECT SUM(count) AS total, SUM(CASE WHEN buyer = ? THEN count ELSE 0 END) AS own
+          FROM purchase_limits WHERE minute = ?`)
+          .get(buyer, minute);
+        if (Number(counts?.total ?? 0) >= 15 || Number(counts?.own ?? 0) >= 3)
+          return false;
+        db.prepare(`INSERT INTO purchase_limits VALUES (?, ?, 1) ON CONFLICT(minute, buyer)
+          DO UPDATE SET count = count + 1`).run(minute, buyer);
+        return true;
+      });
+    },
+    pendingCheckouts() {
+      return db
+        .prepare(`SELECT c.data FROM checkout_intents c LEFT JOIN payments p ON p.id = c.authorization_id
+        WHERE json_extract(c.data, '$.scanFrom') IS NOT NULL AND json_extract(c.data, '$.failure') IS NULL
+        AND COALESCE(json_extract(p.data, '$.settlement.success'), 0) = 0 ORDER BY c.rowid LIMIT 25`)
+        .all()
+        .map(json<CheckoutIntent>);
+    },
+    pendingCommits() {
+      return db
+        .prepare(`SELECT data FROM payments WHERE json_extract(data, '$.commitState') = 'pending'
+        AND json_extract(data, '$.commitExpired') IS NULL ORDER BY rowid LIMIT 25`)
+        .all()
+        .map(json<PaymentRecord>);
+    },
+    expireCommit(id: string) {
+      db.prepare(`UPDATE payments SET data = json_set(data, '$.commitExpired', 1)
+        WHERE id = ? AND json_extract(data, '$.commitState') = 'pending'`).run(
+        id,
+      );
+    },
+    signedTransaction(operation: string) {
+      return db
+        .prepare(
+          'SELECT hash, serialized, nonce FROM signed_transactions WHERE operation = ?',
+        )
+        .get(operation) as SignedFeedback | undefined;
+    },
+    pendingTransactions(chainId: number, signer: string) {
+      return db
+        .prepare(`SELECT hash, serialized, nonce FROM signed_transactions
+        WHERE chain_id = ? AND signer = ? AND confirmed = 0 ORDER BY nonce`)
+        .all(chainId, signer) as unknown as SignedFeedback[];
+    },
+    lastNonce(chainId: number, signer: string) {
+      const row = db
+        .prepare(
+          'SELECT MAX(nonce) AS nonce FROM signed_transactions WHERE chain_id = ? AND signer = ?',
+        )
+        .get(chainId, signer);
+      return Number(row?.nonce ?? -1);
+    },
+    saveSignedTransaction(
+      operation: string,
+      chainId: number,
+      signer: string,
+      signed: SignedFeedback,
+    ) {
+      db.prepare(`INSERT INTO signed_transactions (operation, chain_id, signer, nonce, hash, serialized)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`).run(
+        operation,
+        chainId,
+        signer,
+        signed.nonce,
+        signed.hash,
+        signed.serialized,
+      );
+    },
+    confirmTransaction(hash: Hex) {
+      db.prepare(
+        'UPDATE signed_transactions SET confirmed = 1 WHERE hash = ?',
+      ).run(hash);
+    },
+    feedbackMetadata(paymentId: string, rating: number) {
+      return db
+        .prepare(
+          'SELECT uri, json FROM feedback_metadata WHERE payment_id = ? AND rating = ?',
+        )
+        .get(paymentId, rating) as FeedbackMetadata | undefined;
+    },
+    saveFeedbackMetadata(
+      paymentId: string,
+      rating: number,
+      meta: FeedbackMetadata,
+    ) {
+      db.prepare(
+        'INSERT OR IGNORE INTO feedback_metadata VALUES (?, ?, ?, ?)',
+      ).run(paymentId, rating, meta.uri, meta.json);
+    },
     checkout(id: string) {
       const row = readCheckout.get(id);
       return row ? json<CheckoutIntent>(row) : undefined;
     },
+    checkoutForRetry(retryDigest: string) {
+      const row = db
+        .prepare(`SELECT data FROM checkout_intents WHERE json_extract(data, '$.retryDigest') = ?
+        ORDER BY rowid LIMIT 1`)
+        .get(retryDigest);
+      return row && json<CheckoutIntent>(row);
+    },
     reserveCheckout(intent: CheckoutIntent) {
-      reserveCheckout.run(intent.id, JSON.stringify(intent));
+      reserveCheckout.run(
+        intent.id,
+        JSON.stringify(intent),
+        intent.retryDigest,
+      );
     },
     saveCheckout(intent: CheckoutIntent, previouslyUnsigned = false) {
       const authorizationId = intent.authorization?.id ?? null;
@@ -289,20 +434,6 @@ export function openStore(path: string) {
         .prepare('SELECT data FROM feedback_submissions WHERE payment_id = ?')
         .get(paymentId);
       return row ? json<SignedFeedback>(row) : undefined;
-    },
-    latestFeedbackSubmission() {
-      const row = db
-        .prepare(
-          'SELECT data FROM feedback_submissions ORDER BY rowid DESC LIMIT 1',
-        )
-        .get();
-      return row ? json<SignedFeedback>(row) : undefined;
-    },
-    saveFeedbackSubmission(paymentId: string, signed: SignedFeedback) {
-      db.prepare('INSERT INTO feedback_submissions VALUES (?, ?)').run(
-        paymentId,
-        JSON.stringify(signed),
-      );
     },
     paymentForProof(network: string, hash: Hex) {
       const row = db
@@ -401,24 +532,40 @@ export function openStore(path: string) {
         .prepare('SELECT data FROM tx_history ORDER BY ordinal DESC LIMIT 100')
         .all()
         .map(json<TxRecord>),
-    fundingUsdc(treasury: string) {
+    fundingUsdc(treasury: string, indexedBlock?: bigint) {
       const rows = db
         .prepare(
-          `SELECT data FROM tx_history WHERE json_extract(data, '$.netFundingUsdc') IS NOT NULL AND json_extract(data, '$.treasury') = ?`,
+          `SELECT data FROM tx_history WHERE json_extract(data, '$.netFundingUsdc') IS NOT NULL AND json_extract(data, '$.treasury') = ?
+            AND (? IS NULL OR length(json_extract(data, '$.block')) < length(?)
+              OR (length(json_extract(data, '$.block')) = length(?) AND json_extract(data, '$.block') <= ?))`,
         )
-        .all(treasury);
+        .all(
+          treasury,
+          indexedBlock?.toString() ?? null,
+          indexedBlock?.toString() ?? null,
+          indexedBlock?.toString() ?? null,
+          indexedBlock?.toString() ?? null,
+        );
       return rows.reduce(
         (sum, row) => sum + BigInt(json<TxRecord>(row).netFundingUsdc ?? '0'),
         0n,
       );
     },
-    trades(treasury: string) {
+    trades(treasury: string, indexedBlock?: bigint) {
       return db
         .prepare(
           `SELECT data FROM tx_history WHERE kind = 'trade' AND json_extract(data, '$.treasury') = ?
-            ORDER BY CAST(json_extract(data, '$.block') AS INTEGER), log_index`,
+            AND (? IS NULL OR length(json_extract(data, '$.block')) < length(?)
+              OR (length(json_extract(data, '$.block')) = length(?) AND json_extract(data, '$.block') <= ?))
+            ORDER BY length(json_extract(data, '$.block')), json_extract(data, '$.block'), log_index`,
         )
-        .all(treasury)
+        .all(
+          treasury,
+          indexedBlock?.toString() ?? null,
+          indexedBlock?.toString() ?? null,
+          indexedBlock?.toString() ?? null,
+          indexedBlock?.toString() ?? null,
+        )
         .flatMap((row) => {
           const trade = json<TxRecord>(row).trade;
           return trade ? [trade] : [];
@@ -446,7 +593,14 @@ export function openStore(path: string) {
         .all(cutoff)
         .map(json<CallSnapshot>);
       transaction(() => {
-        for (const call of calls) gradeCall(call, marks, markedAt, writeGrade);
+        for (const call of calls)
+          for (const grade of gradesForCall(call, marks, markedAt))
+            writeGrade.run(
+              call.id,
+              grade.ticker,
+              grade.horizonHours,
+              JSON.stringify(grade),
+            );
       });
     },
   };
@@ -475,11 +629,10 @@ function toolDirections(call: CallSnapshot, ticker: string) {
   );
 }
 
-function gradeCall(
+export function* gradesForCall(
   call: CallSnapshot,
   marks: readonly MarketMark[],
   markedAt: string,
-  insert: ReturnType<DatabaseSync['prepare']>,
 ) {
   const elapsedMs = Date.parse(markedAt) - Date.parse(call.observedAt);
   const elapsedHours = elapsedMs / 3_600_000;
@@ -501,14 +654,19 @@ function gradeCall(
       );
       const weightedReturnBps =
         (grade.returnBps * (allocation?.weightBps ?? 0)) / 10_000;
-      insert.run(
-        call.id,
-        entry.ticker,
-        horizon,
-        JSON.stringify({ ...grade, weightedReturnBps }),
-      );
+      yield { ...grade, weightedReturnBps };
     }
   }
 }
 
-export type Store = ReturnType<typeof openStore>;
+export interface FeedbackMetadata {
+  uri: string;
+  json: string;
+}
+
+type LocalStore = ReturnType<typeof openStore>;
+export type Store = {
+  [K in keyof LocalStore]: (
+    ...args: Parameters<LocalStore[K]>
+  ) => ReturnType<LocalStore[K]> | Promise<ReturnType<LocalStore[K]>>;
+};

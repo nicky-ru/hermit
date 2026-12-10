@@ -1,0 +1,17 @@
+FROM node:24-bookworm-slim
+WORKDIR /app
+RUN npm install --global pnpm@12.21.0
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+COPY packages/agent-core/package.json packages/agent-core/
+COPY packages/base-stocks/package.json packages/base-stocks/
+COPY packages/coingecko-solana/package.json packages/coingecko-solana/
+COPY packages/contracts/package.json packages/contracts/
+RUN pnpm --filter @hermit/api... install --frozen-lockfile --ignore-scripts --prod
+COPY tsconfig.base.json ./
+COPY apps/api/src apps/api/src/
+COPY packages/agent-core/src packages/agent-core/src/
+COPY packages/base-stocks/src packages/base-stocks/src/
+USER node
+CMD ["pnpm", "--filter", "@hermit/api", "worker"]

@@ -1,11 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { strategySpecSchema } from '@hermit/agent-core';
-import type { StockSnapshot } from '@hermit/base-stocks';
+import { loadTidepoolConfig, type StockSnapshot } from '@hermit/base-stocks';
 import { x402Client } from '@x402/core/client';
 import {
   decodePaymentRequiredHeader,
@@ -16,20 +16,30 @@ import { x402ResourceServer } from '@x402/core/server';
 import type { Network } from '@x402/core/types';
 import { ExactEvmScheme as ClientExact } from '@x402/evm/exact/client';
 import { ExactEvmScheme as ServerExact } from '@x402/evm/exact/server';
+import { sql } from 'drizzle-orm';
 import {
   encodeAbiParameters,
   encodeEventTopics,
   erc20Abi,
   type Hex,
+  keccak256,
   numberToHex,
   parseAbiItem,
+  stringToHex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { expect, it, vi } from 'vitest';
 import { createApp } from './app.js';
+import { connectPostgres, openPostgres } from './postgres.js';
 import type { SettlementReader } from './settlement.js';
 import { type CallSnapshot, openStore, type Store } from './store.js';
-import { baseNetwork, unichainNetwork } from './x402-facilitator.js';
+import { transactionJournal } from './transactions.js';
+import { createTreasury } from './treasury.js';
+import {
+  baseNetwork,
+  type createPaymentWallets,
+  unichainNetwork,
+} from './x402-facilitator.js';
 
 const usdc = '0x0000000000000000000000000000000000000001';
 const recipient = '0x0000000000000000000000000000000000000002';
@@ -230,11 +240,21 @@ async function fixture() {
   const reconcileCommit = vi
     .fn<import('./checkout.js').Service['reconcileCommit']>()
     .mockResolvedValue(undefined);
-  const submitFeedback = vi.fn(async () => numberToHex(49, { size: 32 }));
-  async function listen(store: Store) {
+  const submitFeedback = vi.fn(
+    async (
+      _input: Parameters<
+        NonNullable<Parameters<typeof createApp>[0]['submitFeedback']>
+      >[0],
+    ) => numberToHex(49, { size: 32 }),
+  );
+  async function listen(
+    store: Store,
+    publicUrl = 'https://example.com',
+    advertiseAgent = true,
+  ) {
     const app = await createApp({
-      publicUrl: 'https://example.com',
-      agentId: '3',
+      publicUrl,
+      ...(advertiseAgent ? { agentId: '3' } : {}),
       submitFeedback,
       basket: ['TEST', 'OTHER'],
       store,
@@ -246,12 +266,12 @@ async function fixture() {
         proof: async () => ({
           strip: [],
           treasury: null,
-          calls: store.calls(),
+          calls: await store.calls(),
           toolTrace: [],
-          transactionHistory: store.history(),
-          grades: store.gradesWithCalls(),
+          transactionHistory: await store.history(),
+          grades: await store.gradesWithCalls(),
           activity: {
-            paidRequests: store.activity().paidRequests,
+            paidRequests: (await store.activity()).paidRequests,
             observedSweepUsdc: '0',
           },
           toolScoreboard: [],
@@ -302,10 +322,9 @@ async function fixture() {
     return {
       origin: `http://127.0.0.1:${address.port}`,
       close: () =>
-        new Promise<void>((resolve) => {
+        new Promise<void>((resolve, reject) => {
           listener.close(() => {
-            store.close();
-            resolve();
+            Promise.resolve(store.close()).then(resolve, reject);
           });
         }),
     };
@@ -317,6 +336,7 @@ async function fixture() {
     brief,
     execute,
     reconcileCommit,
+    submitFeedback,
     entry,
     thesisHash,
     commitHash,
@@ -747,3 +767,245 @@ it('serves the paid brief during an uncertain commitment and only reconciles on 
     await close();
   }
 });
+
+const postgresTestUrl = process.env.HERMIT_TEST_DATABASE_URL;
+
+async function withPostgres(run: (url: string) => Promise<void>) {
+  if (!postgresTestUrl) throw new Error('HERMIT_TEST_DATABASE_URL is required');
+  const schema = `hermit_test_${randomUUID().replaceAll('-', '')}`;
+  const root = connectPostgres(postgresTestUrl);
+  try {
+    await root.execute(sql`CREATE SCHEMA ${sql.identifier(schema)}`);
+    const url = new URL(postgresTestUrl);
+    url.searchParams.set('options', `-c search_path=${schema}`);
+    const setup = connectPostgres(url.href);
+    try {
+      const migration = readFileSync(
+        new URL('../migrations/0001_ledger.sql', import.meta.url),
+        'utf8',
+      );
+      await setup.execute(sql.raw(migration));
+      await setup.execute(
+        sql`INSERT INTO deployment_scope (scope) VALUES ('development')`,
+      );
+    } finally {
+      await setup.$client.end();
+    }
+    await run(url.href);
+  } finally {
+    await root.execute(
+      sql`DROP SCHEMA IF EXISTS ${sql.identifier(schema)} CASCADE`,
+    );
+    await root.$client.end();
+  }
+}
+
+it.skipIf(!postgresTestUrl)(
+  'recovers one purchase across two Postgres-backed HTTP instances and preserves feedback bytes across an origin change',
+  async () => {
+    await withPostgres(async (url) => {
+      const live = await fixture();
+      live.setSettleMode('unknown');
+      const key = '73'.repeat(32);
+      const first = await live.listen(await openPostgres(url, 'development'));
+      const peer = await live.listen(await openPostgres(url, 'development'));
+      try {
+        const responses = await Promise.all([
+          buyBrief(first.origin, key),
+          buyBrief(peer.origin, key),
+        ]);
+        for (const response of responses) {
+          expect(response.status, await response.clone().text()).toBe(202);
+          expect(response.headers.get('Retry-After')).toBe('2');
+        }
+        expect(live.settlements()).toBe(1);
+        expect(live.transferCount()).toBe(1);
+      } finally {
+        await Promise.all([first.close(), peer.close()]);
+      }
+
+      const restarted = await live.listen(
+        await openPostgres(url, 'development'),
+      );
+      const path = `/api/feedback/payload/1301/${hash}/80`;
+      let originalBody: string;
+      try {
+        const paid = await buyBrief(restarted.origin, key);
+        expect(paid.status, await paid.clone().text()).toBe(200);
+        expect((await paid.json()).proofOfPayment.txHash).toBe(hash);
+        expect(live.settlements()).toBe(1);
+        expect(live.brief).toHaveBeenCalledOnce();
+
+        const submitted = await fetch(
+          `${restarted.origin}/api/feedback/submit`,
+          {
+            method: 'POST',
+            headers: checkoutHeaders(key),
+            body: JSON.stringify({ chainId: 1301, txHash: hash, value: 80 }),
+          },
+        );
+        expect(submitted.status, await submitted.clone().text()).toBe(200);
+        originalBody = await (await fetch(`${restarted.origin}${path}`)).text();
+        expect(live.submitFeedback).toHaveBeenCalledWith(
+          expect.objectContaining({
+            uri: `https://example.com${path}`,
+            json: originalBody,
+          }),
+        );
+      } finally {
+        await restarted.close();
+      }
+
+      const moved = await live.listen(
+        await openPostgres(url, 'development'),
+        'https://moved.example',
+        false,
+      );
+      try {
+        const result = await fetch(`${moved.origin}${path}`);
+        expect(result.status).toBe(200);
+        const body = await result.text();
+        expect(body).toBe(originalBody);
+        expect(keccak256(stringToHex(body))).toBe(
+          keccak256(stringToHex(originalBody)),
+        );
+      } finally {
+        await moved.close();
+      }
+    });
+  },
+);
+
+it.skipIf(!postgresTestUrl)(
+  'resumes indexing from the committed page after interruption and rejects a stale cursor',
+  async () => {
+    await withPostgres(async (url) => {
+      const first = await openPostgres(url, 'development');
+      const startBlock = 9_007_199_254_741_000n;
+      const treasuryAddress = '0x0000000000000000000000000000000000000004';
+      const cursor = `base:${treasuryAddress}:${startBlock}`;
+      const writes: bigint[] = [];
+      function treasury(store: Store, stopOnSecondPage: boolean) {
+        const wallets = {
+          base: {},
+          basePublic: {
+            getBlockNumber: async () => startBlock + 250n,
+            getLogs: async ({ fromBlock }: { fromBlock: bigint }) => {
+              writes.push(fromBlock);
+              if (stopOnSecondPage && fromBlock === startBlock + 200n)
+                throw new Error('Interrupted RPC');
+              return [];
+            },
+          },
+        } as unknown as ReturnType<typeof createPaymentWallets>;
+        return createTreasury({
+          wallets,
+          store,
+          treasury: treasuryAddress,
+          venue: recipient,
+          tidepool: loadTidepoolConfig('pooled-testnet-004'),
+          builderCode: 'bc_test',
+          proofStartBlock: startBlock,
+        });
+      }
+      try {
+        await expect(treasury(first, true).indexHistory()).rejects.toThrow(
+          'Interrupted RPC',
+        );
+        expect(await first.cursor(cursor)).toBe(startBlock + 200n);
+      } finally {
+        await first.close();
+      }
+      const restarted = await openPostgres(url, 'development');
+      try {
+        writes.length = 0;
+        await treasury(restarted, false).indexHistory();
+        expect(writes.length).toBeGreaterThan(0);
+        expect(
+          writes.every((fromBlock) => fromBlock === startBlock + 200n),
+        ).toBe(true);
+        await restarted.saveHistory(cursor, startBlock + 150n, []);
+        expect(await restarted.cursor(cursor)).toBe(startBlock + 246n);
+      } finally {
+        await restarted.close();
+      }
+    });
+  },
+);
+
+it.skipIf(!postgresTestUrl)(
+  'journals signed bytes before an ambiguous send and assigns one nonce per signer and chain',
+  async () => {
+    await withPostgres(async (url) => {
+      type Wallets = ReturnType<typeof createPaymentWallets>;
+      const sent: Hex[] = [];
+      let ambiguous = true;
+      const wallet = {
+        chain: { id: 84532 },
+        account: {
+          address: buyer.address,
+          signTransaction: async ({ nonce }: { nonce: number }) =>
+            numberToHex(nonce + 10, { size: 32 }),
+        },
+        prepareTransactionRequest: async () => ({
+          gas: 21_000n,
+          maxFeePerGas: 1n,
+          maxPriorityFeePerGas: 1n,
+        }),
+        sendRawTransaction: async ({
+          serializedTransaction,
+        }: {
+          serializedTransaction: Hex;
+        }) => {
+          sent.push(serializedTransaction);
+          if (ambiguous) throw new Error('Connection closed after send');
+          return keccak256(serializedTransaction);
+        },
+      } as unknown as Wallets['base'];
+      const reader = {
+        getChainId: async () => 84532,
+        getTransactionCount: async () => 5,
+        getTransactionReceipt: async () => {
+          throw new Error('No receipt yet');
+        },
+        getTransaction: async () => {
+          throw new Error('Transaction visibility delayed');
+        },
+      } as unknown as Wallets['basePublic'];
+      const args = { to: recipient, data: '0x' } as const;
+      const first = await openPostgres(url, 'development');
+      try {
+        await expect(
+          transactionJournal(first, wallet, reader).send('payment:one', args),
+        ).rejects.toThrow('awaiting broadcast');
+        const signed = await first.signedTransaction('payment:one');
+        expect(signed?.serialized).toBe(sent[0]);
+        expect(signed?.nonce).toBe(5);
+      } finally {
+        await first.close();
+      }
+      ambiguous = false;
+      const restarted = await openPostgres(url, 'development');
+      const peer = await openPostgres(url, 'development');
+      try {
+        const resumed = transactionJournal(restarted, wallet, reader);
+        const parallel = transactionJournal(peer, wallet, reader);
+        expect(await resumed.send('payment:one', args)).toBe(
+          keccak256(numberToHex(15, { size: 32 })),
+        );
+        expect(sent[1]).toBe(sent[0]);
+        await Promise.all([
+          resumed.send('commit:two', args),
+          parallel.send('feedback:three', args),
+        ]);
+        const rows = await restarted.pendingTransactions(
+          84532,
+          buyer.address.toLowerCase(),
+        );
+        expect(rows.map(({ nonce }) => nonce)).toEqual([5, 6, 7]);
+      } finally {
+        await Promise.all([restarted.close(), peer.close()]);
+      }
+    });
+  },
+);

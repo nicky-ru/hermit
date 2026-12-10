@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./erc8004": "./src/erc8004.ts",
     "./tidepool": "./src/tidepool/config.ts",
     "./strategy.default.json": "./src/strategy.default.json"
   },

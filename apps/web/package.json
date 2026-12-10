@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "dev:fixtures": "vite --mode fixtures",
-    "build": "vite build",
+    "build": "vite build && pnpm --filter @hermit/api metadata:build",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
@@ -24,5 +24,9 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "viem": "^2.58.10"
-  }
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "packageManager": "pnpm@12.21.0"
 }

@@ -13,7 +13,8 @@
       "!**/cache",
       "!**/ignition/deployments",
       "!**/node_modules",
-      "!**/coverage"
+      "!**/coverage",
+      "!**/.vercel"
     ]
   },
   "formatter": {
