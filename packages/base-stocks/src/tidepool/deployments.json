@@ -1,0 +1,61 @@
+{
+  "defaultProfile": "pooled-testnet-004",
+  "profiles": {
+    "pooled-testnet-003": {
+      "status": "active",
+      "release": "pooled-testnet-003",
+      "deploymentId": "0x1c6094c5d4a3da00f05b9bc49430baaf4ccce4c12ff21b3ab4b6f50e0d95f52e",
+      "poolId": "0xd5ea9023de12d845621158c07cda87336405b41b68cbea65dd44451a10474bed",
+      "operator": "0xc5105A00dabd62DeeF03db53B5946eE05ac38A7d",
+      "baseSepolia": {
+        "chainId": 84532,
+        "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "callbackProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585",
+        "pooledRouter": "0x0644744193C5Faf3fa469e865659ebfB33Be0071",
+        "poolVault": "0x55F5B21DE4B12Ecf99f3477A0428BAe67261Cec5"
+      },
+      "unichainSepolia": {
+        "chainId": 1301,
+        "usdc": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+        "callbackProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1",
+        "pooledRouter": "0x6400a72D9e194667A3f9cfc5451Fa3843BF9C12A",
+        "poolVault": "0x0644744193C5Faf3fa469e865659ebfB33Be0071"
+      },
+      "reactiveLasna": {
+        "chainId": 5318007,
+        "system": "0x8888888888888888888888888888888888888888",
+        "treasuryMandates": "0xA2Fb13F8bf871f8dDbBFaA5Fd9582062c2bb36a4",
+        "sweepAutomator": "0xfBAd3a1d810D597A6B6f580F3789675799Ef3B33",
+        "coordinator": "0xfbeAd7852C8F80099a58B5A1aa775a779b7fD870"
+      }
+    },
+    "pooled-testnet-004": {
+      "status": "active",
+      "release": "pooled-testnet-004",
+      "deploymentId": "0x845583163b9488a64bd8f2c1e95391d44f0e0602d04f1599c2071e91e571fc30",
+      "poolId": "0x486209ddc3a4fb8aa5ba0a4a65a227f09604d224d80d3d7fa668cd8d5da7bc8b",
+      "operator": "0xc5105A00dabd62DeeF03db53B5946eE05ac38A7d",
+      "baseSepolia": {
+        "chainId": 84532,
+        "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "callbackProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585",
+        "pooledRouter": "0x1A0332642601307C7Ae4f843AF2c7eaa6435ea97",
+        "poolVault": "0xd980C406Db59eCda7b51C2a4b367b269bF5d7216"
+      },
+      "unichainSepolia": {
+        "chainId": 1301,
+        "usdc": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+        "callbackProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1",
+        "pooledRouter": "0x793772AA22092EA4e66c93839a0EE308Da0e9bF2",
+        "poolVault": "0x1A0332642601307C7Ae4f843AF2c7eaa6435ea97"
+      },
+      "reactiveLasna": {
+        "chainId": 5318007,
+        "system": "0x8888888888888888888888888888888888888888",
+        "treasuryMandates": "0x6ecB7EEa969E7F63aA5Bc8e838F8a13155a7cA89",
+        "sweepAutomator": "0xaA61f3508aa04F1dDFfefdCC5EB57CBa2F8cbE26",
+        "coordinator": "0xb86c4579ED55d69008d5Fda30DA3dec1442eA470"
+      }
+    }
+  }
+}

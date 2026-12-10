@@ -1,0 +1,20 @@
+{
+  "name": "Hermit B20 dislocation",
+  "basket": ["NVDAc", "AAPLc", "METAc", "GOOGLc"],
+  "bands": {
+    "marketOpen": { "entryBps": 50, "exitBps": 25, "maxBps": 500 },
+    "offHours": { "entryBps": 100, "exitBps": 50, "maxBps": 750 }
+  },
+  "maxAssetWeightBps": 5000,
+  "minCashReserveBps": 1000,
+  "staleNavMinutes": 1440,
+  "targetTtlMinutes": 90,
+  "allowOffHoursRebalance": false,
+  "enabledCollectors": ["nav", "aerodrome", "dislocation"],
+  "enabledTools": [
+    "inspectPoolDepth",
+    "checkCorporateActions",
+    "searchCatalystNews",
+    "queryTrackRecord"
+  ]
+}

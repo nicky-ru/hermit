@@ -1,0 +1,40 @@
+{
+  "name": "hermit",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test:ci": "vitest run",
+    "lint:knip": "knip",
+    "lint:jscpd": "jscpd",
+    "contracts:verify": "pnpm --filter @hermit/contracts lint && pnpm --filter @hermit/contracts test && pnpm --filter @hermit/contracts build",
+    "verify": "pnpm lint && pnpm typecheck && pnpm test:ci && pnpm contracts:verify",
+    "verify:full": "pnpm verify && pnpm lint:knip && pnpm lint:jscpd",
+    "build": "pnpm -r --if-present build",
+    "prepare": "husky"
+  },
+  "lint-staged": {
+    "*.{js,ts,tsx,jsx,json,css}": [
+      "pnpm exec biome check --write --no-errors-on-unmatched"
+    ],
+    "*": [
+      "gitleaks protect --staged --redact"
+    ]
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.4.10",
+    "@types/node": "^24.0.0",
+    "husky": "^9.1.7",
+    "jscpd": "^4.0.5",
+    "knip": "^5.86.0",
+    "lint-staged": "^16.2.0",
+    "typescript": "^5.8.3",
+    "vitest": "^4.0.0"
+  }
+}

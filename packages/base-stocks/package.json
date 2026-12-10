@@ -1,0 +1,24 @@
+{
+  "name": "@hermit/base-stocks",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tidepool": "./src/tidepool/config.ts",
+    "./strategy.default.json": "./src/strategy.default.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hermit/agent-core": "workspace:*",
+    "ai": "^6.0.343",
+    "ox": "^0.14.67",
+    "viem": "^2.57.20",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
