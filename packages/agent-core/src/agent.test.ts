@@ -126,6 +126,63 @@ describe('deterministic gate', () => {
 });
 
 describe('ToolLoopAgent execution', () => {
+  it('collects required evidence through a real tool step before structured synthesis', async () => {
+    let calls = 0;
+    const model = new MockLanguageModelV3({
+      async doGenerate(options) {
+        calls++;
+        if (calls === 1) {
+          expect(options.toolChoice).toEqual({
+            type: 'tool',
+            toolName: 'depth',
+          });
+          return {
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'depth-proof',
+                toolName: 'depth',
+                input: '{"ticker":"TEST"}',
+              },
+            ],
+            finishReason: { unified: 'tool-calls', raw: undefined },
+            usage,
+            warnings: [],
+          };
+        }
+        expect(options.tools ?? []).toHaveLength(0);
+        expect(JSON.stringify(options.prompt)).toContain('depth-proof:0');
+        return {
+          content: [{ type: 'text', text: JSON.stringify(goodDecision) }],
+          finishReason: { unified: 'stop', raw: undefined },
+          usage,
+          warnings: [],
+        };
+      },
+    });
+    const result = await investigate(
+      model,
+      open,
+      {
+        depth: tool({
+          description: 'Depth',
+          inputSchema: z.object({ ticker: z.string() }),
+          execute: () => ({
+            signals: cards
+              .slice(0, 1)
+              .map((card) => ({ ...card, toolId: 'depth' })),
+          }),
+        }),
+      },
+      'depth',
+    );
+    expect(calls).toBe(2);
+    expect(result.action).toBe('UPDATE_WEIGHTS');
+    expect(result.toolTrace).toMatchObject([
+      { toolId: 'depth', failed: false },
+    ]);
+  });
+
   it('preserves a cited structured decision and vetoes an over-cap or uncited result', async () => {
     expect(
       await investigate(decisionModel(goodDecision), open, {}),

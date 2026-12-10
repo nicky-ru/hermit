@@ -45,6 +45,7 @@ export function createResearch(input: {
   proofUrl: string;
   stocks?: typeof fetchTokenizedStocks;
   clock?: () => Date;
+  requiredTool?: string;
 }) {
   const { spec, model, aerodrome, store, treasury, proofUrl } = input;
   const fetchStocks = input.stocks ?? fetchTokenizedStocks;
@@ -149,7 +150,12 @@ export function createResearch(input: {
         trackRecord: async (ticker, marketOpen) =>
           (await store.grades(ticker, marketOpen)).slice(0, 12),
       });
-      const decision = await investigate(model, evidence, tools);
+      const decision = await investigate(
+        model,
+        evidence,
+        tools,
+        input.requiredTool,
+      );
       const thesisHash = hashJson({ id, decision });
       const call: CallSnapshot = {
         id,

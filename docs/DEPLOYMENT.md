@@ -15,11 +15,11 @@ From an external client, check `/`, `/playground`, referenced `/assets/` files, 
 
 Set the server-only `TIDEPOOL_SWEEP_PRIVATE_KEY` for each write-enabled environment that should run the fallback. Fund this dedicated wallet with native Lasna REACT, keep its nonce space exclusive to the API, and use a different wallet for preview, production, and manual recovery.
 
-A newly confirmed Unichain x402 transfer to `UNI_VAULT_ADDRESS` starts a follow-up with a 60-second polling window and at most two drain submissions. The API resolves the automator from the Tidepool coordinator and uses the ledger to serialize drains and recover pending signed transactions by hash. The checkout can return its confirmed payment while the follow-up runs. It needs no scheduled sweep keeper or contract redeployment.
+A newly confirmed Unichain x402 transfer to `UNI_VAULT_ADDRESS` creates a checkout execution record. The API returns the paid brief while the private worker resumes the execution. The worker resolves the automator from the Tidepool coordinator and uses the signer journal to recover the same two drain operations across restarts.
 
-The API logs `no-match-event` when a successful drain emits neither match event. This includes drains that only request snapshots. If a relevant snapshot arrives during the window, the API can try once more. `sweep-opened` records the match ID, and `match-finalized` or the subsequent finalization log records the coordinator's decision. These are pool-level observations. Match events alone cannot establish a receipt-linked Base payout.
+The worker verifies the match opened by the checkout's own drain and the matching Base router evidence and USDC transfer to the treasury. It commits a fresh saved `UPDATE_WEIGHTS` thesis after that payout, when the treasury has sufficient deployable cash and the treasury and Reactive cooldowns have cleared. Set `INVEST_AUTOMATOR_ADDRESS` to enable commitment readiness checks and callback verification. `/api/proof` groups the payment, sweep, commitment, callback, and matching epoch's rebalance receipts under `executions`. The match links the helper to a merchant-level payout from pooled funds.
 
-Use Tidepool's separate permissionless `drainQueue()` recovery for direct vault transfers or remaining queued work after the checkout window. A timed-out or failed follow-up leaves the confirmed checkout in the ledger.
+Use Tidepool's separate permissionless `drainQueue()` recovery for direct vault transfers or queued work after both checkout operations are exhausted. A timed-out or failed sweep leaves the confirmed brief available. A `HOLD` brief can still fund a sweep and leaves the current weights in place.
 
 ## Migration
 

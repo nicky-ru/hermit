@@ -25,14 +25,17 @@ import { makeFeedbackSender } from './feedback.js';
 import { openPostgres } from './postgres.js';
 import { createResearch } from './research.js';
 import { openStore } from './store.js';
-import { createTidepoolSweep } from './tidepool-sweep.js';
 import { transactionJournal } from './transactions.js';
 import { createTreasury, indexReactiveHistory } from './treasury.js';
+import { createUnichainExecution } from './unichain-execution.js';
 import { createPaymentWallets, createX402 } from './x402-facilitator.js';
 
 export async function createRuntime(
   env: ApiEnv,
-  defer?: (task: Promise<void>) => void,
+  options: {
+    requireUnichainUpdate?: boolean;
+    requireUnichainToolCall?: boolean;
+  } = {},
 ) {
   const spec = strategySpecSchema.parse(strategyJson);
   const treasuryAddress = getAddress(env.HERMIT_TREASURY_ADDRESS);
@@ -99,32 +102,35 @@ export async function createRuntime(
       aerodrome,
       store,
       treasury,
+      ...(options.requireUnichainToolCall
+        ? { requiredTool: 'inspectPoolDepth' }
+        : {}),
       proofUrl: new URL('/api/proof', env.PUBLIC_BASE_URL).href,
     });
     const identityId = env.ERC8004_AGENT_ID;
-    const sweep =
-      writesEnabled && env.TIDEPOOL_SWEEP_PRIVATE_KEY
-        ? createTidepoolSweep({
-            store,
-            profile: tidepool,
-            vault: unichainVault,
-            key: env.TIDEPOOL_SWEEP_PRIVATE_KEY as Hex,
-            rpc: env.REACTIVE_LASNA_RPC_URL,
-          })
-        : undefined;
+    const automator = env.INVEST_AUTOMATOR_ADDRESS
+      ? getAddress(env.INVEST_AUTOMATOR_ADDRESS)
+      : undefined;
     const checkout = createCheckout({
       research,
       payments,
       store,
-      ...(sweep
-        ? {
-            onConfirmed(payment) {
-              const task = sweep(payment);
-              if (defer) defer(task);
-              else return task;
-            },
-          }
-        : {}),
+      requireUnichainUpdate:
+        options.requireUnichainUpdate === true ||
+        options.requireUnichainToolCall === true,
+      requireUnichainToolCall: options.requireUnichainToolCall ?? false,
+      unichainExecution: createUnichainExecution({
+        store,
+        profile: tidepool,
+        treasury: treasuryAddress,
+        vault: unichainVault,
+        base: wallets.basePublic,
+        rpc: env.REACTIVE_LASNA_RPC_URL,
+        ...(automator ? { automator } : {}),
+        ...(writesEnabled && env.TIDEPOOL_SWEEP_PRIVATE_KEY
+          ? { key: env.TIDEPOOL_SWEEP_PRIVATE_KEY as Hex }
+          : {}),
+      }),
     });
     const app = await createApp({
       checkout,
@@ -204,9 +210,6 @@ export async function createRuntime(
             },
           }),
     });
-    const automator = env.INVEST_AUTOMATOR_ADDRESS
-      ? getAddress(env.INVEST_AUTOMATOR_ADDRESS)
-      : undefined;
     const feedbackJournal =
       env.DEMO_BUYER_PRIVATE_KEY &&
       transactionJournal(
@@ -220,6 +223,7 @@ export async function createRuntime(
       );
     return {
       app,
+      prepareUnichainDemo: checkout.prepareUnichainDemo,
       async maintain() {
         if (env.HERMIT_MAINTENANCE_ENABLED === '0') return;
         const owner = randomUUID();
@@ -263,7 +267,7 @@ export async function createRuntime(
 if (import.meta.main) {
   try {
     const env = parseApiEnv(process.env);
-    const runtime = await createRuntime(env, (task) => void task);
+    const runtime = await createRuntime(env);
     const server = runtime.app.listen(env.PORT, '127.0.0.1', () => {
       console.info(`Hermit API listening on port ${env.PORT}`);
     });
