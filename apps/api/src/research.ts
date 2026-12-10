@@ -187,6 +187,13 @@ export function createResearch(input: {
       );
       return done;
     },
+    reconcileCommit(call: CallSnapshot, fromBlock: bigint) {
+      const expiresAt = BigInt(
+        Math.floor(Date.parse(call.observedAt) / 1000) +
+          60 * spec.targetTtlMinutes,
+      );
+      return treasury.findCommit(call.thesisHash, fromBlock, expiresAt);
+    },
     async proof() {
       const market = await snapshot().catch(() => null);
       const [strip, balance] = await Promise.all([

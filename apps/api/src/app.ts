@@ -1,28 +1,27 @@
-import { createHash, randomBytes } from 'node:crypto';
-import {
-  agentRegistration,
-  ERC8004_REPUTATION,
-  type StockSnapshot,
-} from '@hermit/base-stocks';
+import { randomBytes } from 'node:crypto';
+import { agentRegistration, ERC8004_REPUTATION } from '@hermit/base-stocks';
 import {
   decodePaymentSignatureHeader,
   encodePaymentRequiredHeader,
   encodePaymentResponseHeader,
 } from '@x402/core/http';
-import type {
-  Network,
-  PaymentPayload,
-  PaymentRequired,
-  SettleResponse,
-} from '@x402/core/types';
+import type { PaymentPayload } from '@x402/core/types';
 import express, {
   type NextFunction,
   type Request,
   type Response,
 } from 'express';
-import { erc20Abi, getAddress, parseAbiItem, parseEventLogs } from 'viem';
 import { z } from 'zod';
-import type { Research } from './research.js';
+import {
+  ApiError,
+  type Checkout,
+  createCheckout,
+  hashSchema,
+  type Purchase,
+  retryHeader,
+  retryKeySchema,
+  type Service,
+} from './checkout.js';
 import type { PaymentRecord, Store } from './store.js';
 import { networks, type Payments } from './x402-facilitator.js';
 
@@ -36,52 +35,11 @@ const buySchema = z.discriminatedUnion('tier', [
   }),
   z.object({ tier: z.literal('brief'), chain: chains }),
 ]);
-const hashSchema = z.custom<`0x${string}`>(
-  (hash) => typeof hash === 'string' && /^0x[\da-f]{64}$/i.test(hash),
-);
-const addrSchema = z
-  .string()
-  .regex(/^0x[\da-f]{40}$/i)
-  .transform((value) => getAddress(value));
-const authorizationUsed = parseAbiItem(
-  'event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)',
-);
-const retryHeader = 'HERMIT-PAYMENT-RETRY';
-const retryKeySchema = z.string().regex(/^[0-9a-f]{64}$/);
-
-const exactPayload = z.object({
-  x402Version: z.literal(2),
-  accepted: z.object({
-    scheme: z.literal('exact'),
-    network: z.string(),
-    asset: z.string(),
-    amount: z.string(),
-    payTo: z.string(),
-  }),
-  payload: z.object({
-    signature: z.string().regex(/^0x[\da-f]+$/i),
-    authorization: z.object({ from: addrSchema, nonce: hashSchema }),
-  }),
-});
 const feedbackSchema = z.object({
   chainId: z.union([z.literal(84532), z.literal(1301)]),
   txHash: hashSchema,
   value: z.coerce.number().int().min(0).max(100),
 });
-const serializer = (_key: string, value: unknown) =>
-  typeof value === 'bigint' ? value.toString() : value;
-const marketReader = (market: StockSnapshot) =>
-  JSON.stringify(market, serializer);
-
-class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 function paymentProof(payment: PaymentRecord) {
   return {
     chainId: Number(payment.settlement.network.split(':')[1]),
@@ -91,254 +49,27 @@ function paymentProof(payment: PaymentRecord) {
   };
 }
 
-function paymentId(
-  network: Network,
-  asset: string,
-  from: string,
-  nonce: string,
+function responseWithPayment(
+  res: Response,
+  purchase: Exclude<Purchase, { status: 'rejected' }>,
 ) {
-  return createHash('sha256')
-    .update([network, asset, from, nonce].join(':').toLowerCase())
-    .digest('hex');
-}
-
-function asMarket(json: string): StockSnapshot {
-  const parsed: Omit<StockSnapshot, 'blockNumber' | 'marks'> & {
-    blockNumber: string;
-    marks: Array<
-      Omit<StockSnapshot['marks'][number], 'blockNumber'> & {
-        blockNumber: string;
-      }
-    >;
-  } = JSON.parse(json);
-  return {
-    ...parsed,
-    blockNumber: BigInt(parsed.blockNumber),
-    marks: parsed.marks.map((mark) => ({
-      ...mark,
-      blockNumber: BigInt(mark.blockNumber),
-    })),
-  };
-}
-
-type Service = Pick<Research, 'signal' | 'brief' | 'execute' | 'proof'>;
-
-interface Checkout {
-  readonly tier: keyof typeof prices;
-  readonly path: string;
-  readonly ticker?: string;
-}
-interface Purchase {
-  readonly payment?: PaymentRecord;
-  readonly error?: string;
-}
-
-function createCheckout(deps: {
-  research: Service;
-  payments: Payments;
-  store: Store;
-}) {
-  const { research, payments, store } = deps;
-  const inFlight = new Map<
-    string,
-    { retryDigest: string; result: Promise<Purchase> }
-  >();
-
-  async function deliver(record: PaymentRecord): Promise<Purchase> {
-    if (
-      !record.settlement.success ||
-      !record.update ||
-      record.commitState === 'recorded'
-    )
-      return { payment: record };
-    try {
-      const { call, market } = record.update;
-      const txs = await research.execute({ call, market: asMarket(market) });
-      const commitTx = txs.find((tx) => tx.kind === 'weightsCommitted')?.hash;
-      const payment: PaymentRecord = {
-        ...record,
-        commitState: 'recorded',
-        body: {
-          ...(record.body as object),
-          commitment: { status: 'committed', txHash: commitTx ?? null },
-        },
-      };
-      store.recordCommit(
-        payment,
-        { ...call, ...(commitTx ? { commitTx } : {}) },
-        txs,
+  if (purchase.status === 'pending') {
+    if (purchase.settlement) {
+      res.set(
+        'PAYMENT-RESPONSE',
+        encodePaymentResponseHeader(purchase.settlement),
       );
-      return { payment };
-    } catch {
-      return {
-        payment: {
-          ...record,
-          body: {
-            ...(record.body as object),
-            commitment: { status: 'pending' },
-          },
-        },
-      };
     }
-  }
-
-  async function insureSettlement(
-    prior: PaymentRecord,
-    asset: string,
-    nonce: `0x${string}`,
-    amount: string,
-  ): Promise<Purchase> {
-    if (prior.settlement.success) return deliver(prior);
-    const tx = hashSchema.safeParse(prior.settlement.transaction);
-    const reader = payments.reader(prior.settlement.network);
-    if (!tx.success || !reader)
-      return { error: 'Settlement could not be confirmed' };
-    const receipt = await reader
-      .getTransactionReceipt({ hash: tx.data })
-      .catch(() => null);
-    if (!receipt) return { payment: prior };
-    if (receipt.status === 'reverted') return { error: 'Settlement reverted' };
-    const logs = receipt.logs.filter(
-      (log) => log.address.toLowerCase() === asset.toLowerCase(),
-    );
-    const used = parseEventLogs({ abi: [authorizationUsed], logs }).some(
-      ({ args }) =>
-        args.authorizer === prior.fromAddress &&
-        args.nonce.toLowerCase() === nonce.toLowerCase(),
-    );
-    const transferred = parseEventLogs({
-      abi: erc20Abi,
-      eventName: 'Transfer',
-      logs,
-    }).some(
-      ({ args }) =>
-        args.from === prior.fromAddress &&
-        args.to === prior.toAddress &&
-        args.value === BigInt(amount),
-    );
-    if (!used || !transferred)
-      return { error: 'Settlement receipt did not show the expected transfer' };
-    const paid = {
-      ...prior,
-      settlement: { ...prior.settlement, success: true },
-    };
-    delete paid.settlement.errorReason;
-    store.savePayment(paid);
-    return deliver(paid);
-  }
-
-  async function prepare(checkout: Checkout, id: string) {
-    try {
-      return checkout.ticker
-        ? {
-            body: await research.signal(checkout.ticker),
-            call: undefined,
-            commit: undefined,
-          }
-        : await research.brief(id);
-    } catch {
-      throw new ApiError(503, 'Research temporarily unavailable');
-    }
-  }
-
-  return async function purchase(
-    checkout: Checkout,
-    challenge: PaymentRequired,
-    payload: PaymentPayload,
-    retryKey: string,
-  ): Promise<Purchase> {
-    const decoded = exactPayload.safeParse(payload);
-    if (!decoded.success) return { error: 'Invalid x402 signature payload' };
-    const terms = payments.server.findMatchingRequirements(
-      challenge.accepts,
-      payload,
-    );
-    if (
-      !terms ||
-      (payload.resource?.url && payload.resource.url !== challenge.resource.url)
-    ) {
-      return { error: 'Payment terms do not match this resource' };
-    }
-    const { from, nonce } = decoded.data.payload.authorization;
-    const id = paymentId(terms.network, terms.asset, from, nonce);
-    const retryDigest = createHash('sha256').update(retryKey).digest('hex');
-    const existing = inFlight.get(id);
-    if (existing) {
-      if (retryDigest !== existing.retryDigest)
-        return { error: 'Invalid payment retry' };
-      const result = await existing.result;
-      return result.payment?.resource === checkout.path
-        ? result
-        : { error: 'Payment is already in use' };
-    }
-
-    const run = async (): Promise<Purchase> => {
-      const prior = store.payment(id);
-      if (prior) {
-        if (prior.retryDigest !== retryDigest)
-          return { error: 'Invalid payment retry' };
-        if (prior.resource !== checkout.path)
-          return { error: 'Payment belongs to another resource' };
-        return insureSettlement(prior, terms.asset, nonce, terms.amount);
-      }
-      const verified = await payments.server.verifyPayment(payload, terms);
-      if (!verified.isValid)
-        return {
-          error: verified.invalidReason ?? 'Payment verification failed',
-        };
-      const result = await prepare(checkout, id);
-      const settlement = await payments.server.settlePayment(payload, terms);
-      if (
-        !settlement.success &&
-        settlement.errorReason !== 'settlement_pending'
-      ) {
-        return { error: settlement.errorReason ?? 'Settlement failed' };
-      }
-      const record: PaymentRecord = {
-        id,
-        retryDigest,
-        receivedAt: new Date().toISOString(),
-        resource: checkout.path,
-        fromAddress: from,
-        toAddress: getAddress(terms.payTo),
-        body: result.body,
-        settlement: {
-          ...settlement,
-          transaction: settlement.transaction.toLowerCase(),
-        },
-        commitState: result.commit ? 'pending' : 'none',
-        ...(result.call && !result.commit ? { call: result.call } : {}),
-        ...(result.commit
-          ? {
-              update: {
-                call: result.commit.call,
-                market: marketReader(result.commit.market),
-              },
-            }
-          : {}),
-      };
-      store.savePayment(record);
-      return deliver(record);
-    };
-
-    const done = run();
-    inFlight.set(id, { retryDigest, result: done });
-    try {
-      return await done;
-    } finally {
-      inFlight.delete(id);
-    }
-  };
-}
-
-function responseWithPayment(res: Response, payment: PaymentRecord) {
-  const receipt: SettleResponse = payment.settlement;
-  res.set('PAYMENT-RESPONSE', encodePaymentResponseHeader(receipt));
-  if (!receipt.success) {
     return res
+      .set('Retry-After', '2')
       .status(202)
-      .json({ status: 'settlement_pending', transaction: receipt.transaction });
+      .json({
+        status: 'settlement_pending',
+        transaction: purchase.settlement?.transaction ?? null,
+      });
   }
+  const { payment } = purchase;
+  res.set('PAYMENT-RESPONSE', encodePaymentResponseHeader(payment.settlement));
   return res.json({
     result: payment.body,
     proofOfPayment: paymentProof(payment),
@@ -428,12 +159,17 @@ export async function createApp(deps: {
         const retryKey = parsedRetryKey.success
           ? parsedRetryKey.data
           : randomBytes(32).toString('hex');
-        const result = await order(checkout, challenge, payload, retryKey);
-        if (result.payment) {
+        const result = await order.external(
+          checkout,
+          challenge,
+          payload,
+          retryKey,
+        );
+        if (result.status !== 'rejected') {
           res.set(retryHeader, retryKey);
-          return responseWithPayment(res, result.payment);
+          return responseWithPayment(res, result);
         }
-        challenge.error = result.error ?? 'Payment rejected';
+        challenge.error = result.error;
       }
     }
     return res
@@ -450,26 +186,25 @@ export async function createApp(deps: {
   app.post('/api/playground/buy', async (req, res) => {
     const buy = buySchema.parse(req.body);
     const checkout = buy.tier === 'brief' ? brief : signalPath(buy.ticker);
-    if (!payments.buyer) throw new ApiError(503, 'Demo buyer unavailable');
-    if (!allowPurchase(req.ip ?? 'local'))
-      throw new ApiError(429, 'Demo purchase limit reached');
-    const challenge = await describe(checkout);
-    const accepts = challenge.accepts.filter(
-      (terms) => terms.network === networks[buy.chain],
-    );
-    const payload = await payments.buyer.createPaymentPayload({
-      ...challenge,
-      accepts,
-    });
-    const result = await order(
+    const retry = retryKeySchema.safeParse(req.get(retryHeader));
+    if (!retry.success)
+      throw new ApiError(
+        400,
+        'HERMIT-PAYMENT-RETRY must contain a 32-byte hex key',
+      );
+    const result = await order.demo(
       checkout,
-      challenge,
-      payload,
-      randomBytes(32).toString('hex'),
+      networks[buy.chain],
+      retry.data,
+      () => describe(checkout),
+      () => {
+        if (!payments.buyer) throw new ApiError(503, 'Demo buyer unavailable');
+        if (!allowPurchase(req.ip ?? 'local'))
+          throw new ApiError(429, 'Demo purchase limit reached');
+      },
     );
-    if (!result.payment)
-      throw new ApiError(402, result.error ?? 'Payment rejected');
-    return responseWithPayment(res, result.payment);
+    if (result.status === 'rejected') throw new ApiError(402, result.error);
+    return responseWithPayment(res, result);
   });
 
   const feedbackPath = '/api/feedback/payload';

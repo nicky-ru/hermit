@@ -43,13 +43,20 @@ export function gradeOutcome(
     sourceUrl: mark.sourceUrl,
     returnBps,
     convergenceBps: Math.abs(entry.spreadBps) - Math.abs(mark.spreadBps),
-    toolHits: Object.fromEntries(
-      Object.entries(directions).map(([tool, direction]) => [
-        tool,
-        direction === 'bullish' ? returnBps > 0 : returnBps < 0,
-      ]),
-    ),
+    toolHits: scoreToolDirections(returnBps, directions),
   };
+}
+
+export function scoreToolDirections(
+  returnBps: number,
+  directions: Readonly<Record<string, 'bullish' | 'bearish'>>,
+): Grade['toolHits'] {
+  return Object.fromEntries(
+    Object.entries(directions).map(([tool, direction]) => [
+      tool,
+      direction === 'bullish' ? returnBps > 0 : returnBps < 0,
+    ]),
+  );
 }
 
 export function toolScoreboard(grades: readonly Grade[]) {

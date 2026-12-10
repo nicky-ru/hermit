@@ -374,6 +374,38 @@ export function createTreasury(input: {
       ] satisfies TxRecord[];
     },
 
+    async findCommit(thesisHash: Hex, start: bigint, expiresAt: bigint) {
+      const head = await client.getBlockNumber({ cacheTime: 0 });
+      for (let fromBlock = start; fromBlock <= head; fromBlock += 200n) {
+        const toBlock = fromBlock + 199n < head ? fromBlock + 199n : head;
+        const logs = await client.getLogs({
+          address: treasury,
+          event: committed,
+          args: { thesisHash },
+          fromBlock,
+          toBlock,
+          strict: true,
+        });
+        const match = logs[0];
+        if (match) {
+          return [
+            {
+              network: baseNetwork,
+              kind: 'weightsCommitted',
+              hash: match.transactionHash,
+            },
+          ] satisfies TxRecord[];
+        }
+        if (
+          toBlock < head &&
+          (await client.getBlock({ blockNumber: toBlock })).timestamp >
+            expiresAt
+        )
+          break;
+      }
+      return undefined;
+    },
+
     async indexHistory() {
       const latest = await client.getBlockNumber({ cacheTime: 0 });
       const safe = latest > 5n ? latest - 5n : latest;

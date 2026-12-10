@@ -146,6 +146,9 @@ export async function createRuntime(env: ApiEnv) {
       if (running) return;
       running = true;
       maintenance = Promise.allSettled([
+        Promise.resolve().then(() =>
+          store.pruneExpiredAuthorizations(Math.floor(Date.now() / 1000)),
+        ),
         research.snapshot(),
         treasury.indexHistory(),
         ...(automator

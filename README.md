@@ -131,3 +131,9 @@ pnpm --filter @hermit/contracts exec tsx scripts/onboard-tidepool.ts --dry-run
 ## License
 
 Released under the [MIT License](LICENSE).
+
+### Retrying a checkout
+
+Send a client-generated random 32-byte hex value as the `HERMIT-PAYMENT-RETRY` header on `POST /api/playground/buy`. Keep the key before sending the first request and reuse it with the same tier, ticker, and chain after a timeout or a `202 settlement_pending` response. Follow the `Retry-After` header when present. Changing the purchase with the same key returns `409`. Start with a fresh key only for a new purchase.
+
+Programmatic x402 clients can opt into recovery by sending their own `HERMIT-PAYMENT-RETRY` header alongside the original `PAYMENT-SIGNATURE` on the first signed request and every retry. Keep both values private. A confirmed payment returns the original brief and its payment proof even if the weights commitment is still pending.

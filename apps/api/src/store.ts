@@ -1,3 +1,4 @@
+import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
   GRADE_HOURS,
@@ -5,8 +6,13 @@ import {
   gradeOutcome,
   type Investigation,
   type MarketMark,
+  scoreToolDirections,
 } from '@hermit/agent-core';
-import type { SettleResponse } from '@x402/core/types';
+import type {
+  PaymentPayload,
+  PaymentRequirements,
+  SettleResponse,
+} from '@x402/core/types';
 import type { Hex } from 'viem';
 
 export interface CallSnapshot {
@@ -29,8 +35,32 @@ export interface PaymentRecord {
   readonly body: unknown;
   readonly settlement: SettleResponse;
   readonly commitState: 'none' | 'pending' | 'recorded';
+  readonly commitAttemptBlock?: string;
   readonly call?: CallSnapshot;
   readonly update?: { call: CallSnapshot; market: string };
+}
+
+export interface CheckoutIntent {
+  readonly id: string;
+  readonly fingerprint: string;
+  readonly retryDigest: string;
+  readonly receivedAt: string;
+  readonly resource: string;
+  readonly authorization?: {
+    readonly id: string;
+    readonly terms: PaymentRequirements;
+    readonly from: string;
+    readonly nonce: Hex;
+    readonly validBefore: string;
+    readonly payload?: PaymentPayload;
+  };
+  readonly prepared?: Pick<
+    PaymentRecord,
+    'body' | 'commitState' | 'call' | 'update'
+  >;
+  readonly scanFrom?: string;
+  readonly transaction?: Hex;
+  readonly failure?: string;
 }
 
 export interface TxRecord {
@@ -66,12 +96,17 @@ function json<T>(row: Record<string, unknown>): T {
 
 export function openStore(path: string) {
   const db = new DatabaseSync(path);
+  if (path !== ':memory:') chmodSync(path, 0o600);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS payments (
       id TEXT PRIMARY KEY, tx_hash TEXT NOT NULL, network TEXT NOT NULL, data TEXT NOT NULL,
       UNIQUE(network, tx_hash)
+    );
+    CREATE TABLE IF NOT EXISTS checkout_intents (
+      id TEXT PRIMARY KEY, authorization_id TEXT UNIQUE, valid_before INTEGER, data TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS calls (
       id TEXT PRIMARY KEY, observed_at TEXT NOT NULL, market_open INTEGER NOT NULL, data TEXT NOT NULL
@@ -88,12 +123,35 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, next_block TEXT NOT NULL);
   `);
 
+  const readCheckout = db.prepare(
+    'SELECT data FROM checkout_intents WHERE id = ?',
+  );
+  const reserveCheckout = db.prepare(
+    'INSERT OR IGNORE INTO checkout_intents (id, data) VALUES (?, ?)',
+  );
+  const writeCheckout = db.prepare(
+    `UPDATE checkout_intents SET authorization_id = ?, valid_before = ?, data =
+      CASE WHEN CAST(? AS INTEGER) <= unixepoch()
+        OR EXISTS (SELECT 1 FROM payments WHERE id = ? AND json_extract(data, '$.settlement.success') = 1)
+      THEN json_remove(?, '$.authorization.payload') ELSE ? END
+      WHERE id = ? AND (? = 0 OR authorization_id IS NULL)`,
+  );
+  const clearAuthorization = db.prepare(
+    "UPDATE checkout_intents SET data = json_remove(data, '$.authorization.payload') WHERE id = ?",
+  );
+  const clearExpired = db.prepare(`UPDATE checkout_intents
+    SET data = json_remove(data, '$.authorization.payload') WHERE valid_before <= ?
+    AND json_type(data, '$.authorization.payload') IS NOT NULL`);
   const readPayment = db.prepare('SELECT data FROM payments WHERE id = ?');
   const writePayment =
     db.prepare(`INSERT INTO payments (id, tx_hash, network, data) VALUES (?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET data = excluded.data`);
+  const claimCommit =
+    db.prepare(`UPDATE payments SET data = json_set(data, '$.commitAttemptBlock', ?)
+    WHERE id = ? AND json_extract(data, '$.commitState') = 'pending'
+    AND json_extract(data, '$.commitAttemptBlock') IS NULL`);
   const writeCall = db.prepare(
-    'INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?)',
+    'INSERT INTO calls VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data',
   );
   const writeGrade = db.prepare(
     'INSERT OR IGNORE INTO grades VALUES (?, ?, ?, ?)',
@@ -124,19 +182,81 @@ export function openStore(path: string) {
       JSON.stringify(record),
     );
 
-  function transaction(run: () => void) {
+  function transaction<T>(run: () => T): T {
     db.exec('BEGIN IMMEDIATE');
     try {
-      run();
+      const result = run();
       db.exec('COMMIT');
+      return result;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
   }
 
+  try {
+    transaction(() => {
+      if (db.prepare('PRAGMA user_version').get()?.user_version !== 0) return;
+      const updateGrade = db.prepare(
+        'UPDATE grades SET data = ? WHERE rowid = ?',
+      );
+      const rows = db
+        .prepare(`SELECT g.rowid, g.data, c.data AS call
+        FROM grades g LEFT JOIN calls c ON c.id = g.call_id`)
+        .all();
+      for (const row of rows) {
+        const grade = json<Grade>(row);
+        const directions =
+          typeof row.call === 'string'
+            ? toolDirections(JSON.parse(row.call) as CallSnapshot, grade.ticker)
+            : {};
+        updateGrade.run(
+          JSON.stringify({
+            ...grade,
+            toolHits: scoreToolDirections(grade.returnBps, directions),
+          }),
+          row.rowid ?? null,
+        );
+      }
+      db.exec('PRAGMA user_version = 1');
+    });
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
   return {
     close: () => db.close(),
+    checkout(id: string) {
+      const row = readCheckout.get(id);
+      return row ? json<CheckoutIntent>(row) : undefined;
+    },
+    reserveCheckout(intent: CheckoutIntent) {
+      reserveCheckout.run(intent.id, JSON.stringify(intent));
+    },
+    saveCheckout(intent: CheckoutIntent, previouslyUnsigned = false) {
+      const authorizationId = intent.authorization?.id ?? null;
+      const expiresAt = intent.authorization?.validBefore ?? null;
+      const data = JSON.stringify(intent);
+      return (
+        writeCheckout.run(
+          authorizationId,
+          expiresAt,
+          expiresAt,
+          authorizationId,
+          data,
+          data,
+          intent.id,
+          Number(previouslyUnsigned),
+        ).changes === 1
+      );
+    },
+    claimCommit(id: string, block: bigint) {
+      return claimCommit.run(block.toString(), id).changes === 1;
+    },
+    pruneExpiredAuthorizations(now: number) {
+      clearExpired.run(now);
+    },
     payment(id: string) {
       const row = readPayment.get(id);
       return row ? json<PaymentRecord>(row) : undefined;
@@ -147,11 +267,17 @@ export function openStore(path: string) {
         .get(network, hash.toLowerCase());
       return row ? json<PaymentRecord>(row) : undefined;
     },
-    savePayment(record: PaymentRecord) {
-      transaction(() => {
+    savePayment(record: PaymentRecord, checkoutId?: string) {
+      return transaction(() => {
+        const existing = readPayment.get(record.id);
+        if (existing) {
+          const saved = json<PaymentRecord>(existing);
+          if (saved.settlement.success) return saved;
+        }
         insertPayment(record);
         if (record.settlement.success) {
-          if (record.call && record.commitState === 'none') {
+          if (checkoutId) clearAuthorization.run(checkoutId);
+          if (record.call) {
             const { id, observedAt, isMarketOpen } = record.call;
             writeCall.run(
               id,
@@ -166,6 +292,7 @@ export function openStore(path: string) {
             kind: 'payment',
           });
         }
+        return record;
       });
     },
     recordCommit(
@@ -268,6 +395,29 @@ export function openStore(path: string) {
   };
 }
 
+function toolDirections(call: CallSnapshot, ticker: string) {
+  const ids =
+    call.decision.allocations.find((item) => item.ticker === ticker)
+      ?.evidenceIds ?? [];
+  const directions = new Map<string, 'bullish' | 'bearish' | 'conflict'>();
+  for (const id of ids) {
+    const card = call.decision.citations[id];
+    if (!card || card.ticker !== ticker || card.direction === 'neutral')
+      continue;
+    const previous = directions.get(card.toolId);
+    directions.set(
+      card.toolId,
+      previous && previous !== card.direction ? 'conflict' : card.direction,
+    );
+  }
+  return Object.fromEntries(
+    [...directions.entries()].filter(
+      (entry): entry is [string, 'bullish' | 'bearish'] =>
+        entry[1] !== 'conflict',
+    ),
+  );
+}
+
 function gradeCall(
   call: CallSnapshot,
   marks: readonly MarketMark[],
@@ -285,23 +435,13 @@ function gradeCall(
       const allocation = call.decision.allocations.find(
         (item) => item.ticker === entry.ticker,
       );
-      const ids = allocation?.evidenceIds ?? [];
-      const directions: Record<string, 'bullish' | 'bearish'> =
-        Object.create(null);
-      for (const id of ids) {
-        const card = call.decision.citations[id];
-        if (!card) continue;
-        if (card.direction !== 'neutral')
-          directions[card.toolId] = card.direction;
-        else if (
-          !directions[card.toolId] &&
-          allocation?.stance === 'OVERWEIGHT'
-        )
-          directions[card.toolId] = 'bullish';
-        else if (!directions[card.toolId] && allocation?.stance === 'AVOID')
-          directions[card.toolId] = 'bearish';
-      }
-      const grade = gradeOutcome(entry, mark, horizon, markedAt, directions);
+      const grade = gradeOutcome(
+        entry,
+        mark,
+        horizon,
+        markedAt,
+        toolDirections(call, entry.ticker),
+      );
       const weightedReturnBps =
         (grade.returnBps * (allocation?.weightBps ?? 0)) / 10_000;
       insert.run(

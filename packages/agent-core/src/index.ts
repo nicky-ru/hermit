@@ -10,6 +10,7 @@ export {
   type GradeHour,
   gradeOutcome,
   type MarketMark,
+  scoreToolDirections,
   toolScoreboard,
 } from './grader.js';
 export {

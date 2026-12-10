@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { loadEnvFile } from 'node:process';
 import { decodePaymentResponseHeader } from '@x402/core/http';
@@ -26,7 +27,10 @@ it.skipIf(process.env.HERMIT_LIVE_TEST !== '1')(
       expect(preflight.status).toBe(402);
       const response = await fetch(`${origin}/api/playground/buy`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'HERMIT-PAYMENT-RETRY': randomBytes(32).toString('hex'),
+        },
         body: JSON.stringify({ tier: 'brief', chain: 'unichain-sepolia' }),
         signal: AbortSignal.timeout(160_000),
       });
