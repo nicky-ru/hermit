@@ -11,6 +11,16 @@ The root [Vercel configuration](../vercel.json) exposes only the listed paths. T
 
 From an external client, check `/`, `/playground`, referenced `/assets/` files, `/api/proof`, and `/discovery/resources`. Check `GET /x402/brief` and a known `GET /x402/signal/<ticker>` for `402`, `PAYMENT-REQUIRED`, canonical public URLs and `Cache-Control: no-store`. A malformed or missing key on preview should produce a client error or the deployment's disabled response. Exercise `PAYMENT-SIGNATURE`, `PAYMENT-RESPONSE`, and `Retry-After` through the service proxy only with deterministic tests or a separately authorized paid smoke. Request `/internal/maintenance`, `/api/admin`, and `/api/worker` and verify the public ingress does not route them. When protection is enabled, repeat the public route checks through the authorized preview bypass and check the eventual stable ingress as an anonymous visitor.
 
+## Checkout-triggered Tidepool recovery
+
+Set the server-only `TIDEPOOL_SWEEP_PRIVATE_KEY` for each write-enabled environment that should run the fallback. Fund this dedicated wallet with native Lasna REACT, keep its nonce space exclusive to the API, and use a different wallet for preview, production, and manual recovery.
+
+A newly confirmed Unichain x402 transfer to `UNI_VAULT_ADDRESS` starts a follow-up with a 60-second polling window and at most two drain submissions. The API resolves the automator from the Tidepool coordinator and uses the ledger to serialize drains and recover pending signed transactions by hash. The checkout can return its confirmed payment while the follow-up runs. It needs no scheduled sweep keeper or contract redeployment.
+
+The API logs `no-match-event` when a successful drain emits neither match event. This includes drains that only request snapshots. If a relevant snapshot arrives during the window, the API can try once more. `sweep-opened` records the match ID, and `match-finalized` or the subsequent finalization log records the coordinator's decision. These are pool-level observations. Match events alone cannot establish a receipt-linked Base payout.
+
+Use Tidepool's separate permissionless `drainQueue()` recovery for direct vault transfers or remaining queued work after the checkout window. A timed-out or failed follow-up leaves the confirmed checkout in the ledger.
+
 ## Migration
 
 Set the target's `DATABASE_URL` and `HERMIT_DB_SCOPE` in the shell from the selected environment's secret store. The database operator needs DDL rights for migrations. Do not use production credentials for the integration suite.

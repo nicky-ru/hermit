@@ -18,6 +18,7 @@ import { ExactEvmScheme as ClientExact } from '@x402/evm/exact/client';
 import { ExactEvmScheme as ServerExact } from '@x402/evm/exact/server';
 import { sql } from 'drizzle-orm';
 import {
+  custom,
   encodeAbiParameters,
   encodeEventTopics,
   erc20Abi,
@@ -25,14 +26,18 @@ import {
   keccak256,
   numberToHex,
   parseAbiItem,
+  parseTransaction,
   stringToHex,
+  toFunctionSelector,
+  zeroHash,
 } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { expect, it, vi } from 'vitest';
 import { createApp } from './app.js';
 import { connectPostgres, openPostgres } from './postgres.js';
 import type { SettlementReader } from './settlement.js';
 import { type CallSnapshot, openStore, type Store } from './store.js';
+import { createTidepoolSweep } from './tidepool-sweep.js';
 import { transactionJournal } from './transactions.js';
 import { createTreasury } from './treasury.js';
 import {
@@ -251,6 +256,7 @@ async function fixture() {
     store: Store,
     publicUrl = 'https://example.com',
     advertiseAgent = true,
+    onConfirmed?: Parameters<typeof createApp>[0]['onConfirmed'],
   ) {
     const app = await createApp({
       publicUrl,
@@ -258,6 +264,7 @@ async function fixture() {
       submitFeedback,
       basket: ['TEST', 'OTHER'],
       store,
+      ...(onConfirmed ? { onConfirmed } : {}),
       research: {
         signal,
         brief,
@@ -1009,3 +1016,325 @@ it.skipIf(!postgresTestUrl)(
     });
   },
 );
+
+it('falls back from a confirmed Unichain checkout through Base payout with no Lasna self-callback', async () => {
+  const fixtureDir = mkdtempSync(join(tmpdir(), 'hermit-sweep-'));
+  const ledger = join(fixtureDir, 'checkout.sqlite');
+  const stores = [openStore(ledger), openStore(ledger)] as const;
+  const live = await fixture();
+  const profile = loadTidepoolConfig();
+  const { coordinator } = profile.reactiveLasna;
+  const automator = '0x0000000000000000000000000000000000000010';
+  const register = '0x0000000000000000000000000000000000000020';
+  const matchId = numberToHex(60, { size: 32 });
+  const opened = parseAbiItem(
+    'event AutoSweepOpened(bytes32 indexed matchId, bytes32 indexed merchantId, uint256 indexed sourceChainId, address sourceVault, uint256 grossDebit, uint256 netCredit, uint256 totalBps)',
+  );
+  const closed = parseAbiItem(
+    'event MatchFinalized(bytes32 indexed matchId, uint8 decision)',
+  );
+  const snapshot = parseAbiItem(
+    'event VaultSnapshot(uint256 indexed chainId, address indexed vault, uint256 cash, uint256 free, uint256 generation, uint256 blockNumber, uint256 logIndex)',
+  );
+  const broadcast: Hex[] = [];
+  const receipts = new Map<Hex, object>();
+  let queueTail = 0n;
+  let snapshotDelivered = false;
+  let finalized = false;
+  let basePayout = 0n;
+  let block = 1;
+  const functions = new Map<Hex, () => Hex>([
+    [
+      toFunctionSelector('automator()'),
+      () => encodeAbiParameters([{ type: 'address' }], [automator]),
+    ],
+    [
+      toFunctionSelector('coordinator()'),
+      () => encodeAbiParameters([{ type: 'address' }], [coordinator]),
+    ],
+    [
+      toFunctionSelector('shareRegister()'),
+      () => encodeAbiParameters([{ type: 'address' }], [register]),
+    ],
+    [toFunctionSelector('poolId()'), () => profile.poolId],
+    [
+      toFunctionSelector('activeMatch(bytes32)'),
+      () => (broadcast.length === 2 && !finalized ? matchId : zeroHash),
+    ],
+    [toFunctionSelector('paused(bytes32)'), () => zeroHash],
+    [toFunctionSelector('gated()'), () => zeroHash],
+    [toFunctionSelector('queueHead()'), () => zeroHash],
+    [
+      toFunctionSelector('queueTail()'),
+      () => numberToHex(queueTail, { size: 32 }),
+    ],
+    [toFunctionSelector('drainQueue()'), () => '0x'],
+    [
+      toFunctionSelector('observation(uint256,address)'),
+      () =>
+        encodeAbiParameters(
+          [
+            { type: 'bool' },
+            ...Array.from({ length: 5 }, () => ({ type: 'uint256' as const })),
+          ],
+          [snapshotDelivered, 0n, 0n, 0n, 0n, 0n],
+        ),
+    ],
+  ]);
+  const transport = custom(
+    {
+      async request({ method, params }) {
+        const [arg, blockTag] = (params ?? []) as readonly [
+          Hex | { data: Hex; topics?: Hex[] },
+          string?,
+        ];
+        switch (method) {
+          case 'eth_chainId':
+            return numberToHex(profile.reactiveLasna.chainId);
+          case 'eth_blockNumber':
+            return numberToHex(block);
+          case 'eth_call': {
+            const call = functions.get(
+              (arg as { data: Hex }).data.slice(0, 10) as Hex,
+            );
+            if (!call) throw new Error('Unexpected Tidepool call');
+            return call();
+          }
+          case 'eth_getBlockByNumber':
+            return { number: numberToHex(block), baseFeePerGas: '0x10' };
+          case 'eth_maxPriorityFeePerGas':
+            return '0x1';
+          case 'eth_getBalance':
+            return numberToHex(10n ** 18n);
+          case 'eth_getTransactionCount':
+            return numberToHex(
+              blockTag === 'pending' ? broadcast.length : receipts.size,
+            );
+          case 'eth_getTransactionReceipt':
+            return receipts.get(arg as Hex) ?? null;
+          case 'eth_sendRawTransaction': {
+            const serialized = arg as Hex;
+            expect(parseTransaction(serialized)).toMatchObject({
+              to: automator,
+              chainId: profile.reactiveLasna.chainId,
+              nonce: broadcast.length,
+              data: toFunctionSelector('drainQueue()'),
+              maxPriorityFeePerGas: 1n,
+            });
+            const hash = keccak256(serialized);
+            broadcast.push(hash);
+            return hash;
+          }
+          case 'eth_getLogs': {
+            const topics = (arg as { topics: Hex[] }).topics;
+            if (topics[0] === encodeEventTopics({ abi: [closed] })[0]) {
+              return finalized
+                ? [
+                    {
+                      address: coordinator,
+                      topics: encodeEventTopics({
+                        abi: [closed],
+                        args: { matchId },
+                      }),
+                      data: encodeAbiParameters([{ type: 'uint8' }], [1]),
+                      blockNumber: numberToHex(block),
+                      transactionHash: numberToHex(61, { size: 32 }),
+                    },
+                  ]
+                : [];
+            }
+            return snapshotDelivered
+              ? [
+                  {
+                    address: coordinator,
+                    topics: encodeEventTopics({
+                      abi: [snapshot],
+                      args: { chainId: 1301n, vault: recipient },
+                    }),
+                    data: encodeAbiParameters(
+                      Array.from({ length: 5 }, () => ({
+                        type: 'uint256' as const,
+                      })),
+                      [250_000n, 250_000n, 1n, 1n, 0n],
+                    ),
+                    blockNumber: numberToHex(block),
+                    transactionIndex: '0x0',
+                  },
+                ]
+              : [];
+          }
+          default:
+            throw new Error(`Unexpected Lasna RPC call ${method}`);
+        }
+      },
+    },
+    { retryCount: 0 },
+  );
+  const followups: Promise<void>[] = [];
+  const sweepKey = generatePrivateKey();
+  const sweepSigner = privateKeyToAccount(sweepKey);
+  const calls = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const servers = await Promise.all(
+    stores.map((store) => {
+      const sweep = createTidepoolSweep({
+        store,
+        profile,
+        vault: recipient,
+        key: sweepKey,
+        rpc: 'http://localhost',
+        transport,
+        timeoutMs: 3_000,
+        pollMs: 5,
+      });
+      return live.listen(store, undefined, true, (payment) => {
+        expect(store.payment(payment.id)?.settlement.success).toBe(true);
+        followups.push(sweep(payment));
+      });
+    }),
+  );
+  const [first, second] = servers;
+  if (!first || !second) throw new Error('Expected two API instances');
+  const buy = (
+    server: typeof first,
+    nonce: string,
+    chain = 'unichain-sepolia',
+  ) =>
+    fetch(`${server.origin}/api/playground/buy`, {
+      method: 'POST',
+      headers: checkoutHeaders(nonce.repeat(32)),
+      body: JSON.stringify({ tier: 'signal', ticker: 'TEST', chain }),
+    });
+  try {
+    expect((await buy(first, '90', 'base-sepolia')).status).toBe(200);
+    await Promise.all(followups.splice(0));
+    expect(broadcast).toHaveLength(0);
+
+    const checkout = await buy(first, '91');
+    expect(checkout.status).toBe(200);
+    expect(await checkout.json()).toMatchObject({
+      proofOfPayment: { chainId: 1301 },
+    });
+    expect(broadcast).toHaveLength(0);
+    queueTail = 1n;
+    await vi.waitFor(() => expect(broadcast).toHaveLength(1));
+
+    const parallel = await Promise.all([buy(second, '91'), buy(second, '92')]);
+    expect(parallel.map((response) => response.status)).toEqual([200, 200]);
+    expect(followups).toHaveLength(2);
+    expect(broadcast).toHaveLength(1);
+
+    // The first drain only requests snapshots. Neither HTTP response waits for it.
+    const [firstDrain] = broadcast;
+    if (!firstDrain) throw new Error('Missing first drain');
+    receipts.set(firstDrain, {
+      transactionHash: firstDrain,
+      status: '0x1',
+      blockNumber: numberToHex(++block),
+      logs: [],
+    });
+    await vi.waitFor(() =>
+      expect(calls).toHaveBeenCalledWith(
+        'Tidepool checkout drain receipt',
+        expect.objectContaining({ status: 'no-match-event' }),
+      ),
+    );
+    expect(basePayout).toBe(0n);
+
+    // Only cross-chain snapshots are delivered. The Lasna continuation is withheld.
+    snapshotDelivered = true;
+    block++;
+    await vi.waitFor(() => expect(broadcast).toHaveLength(2));
+    const [, secondDrain] = broadcast;
+    if (!secondDrain) throw new Error('Missing second drain');
+    receipts.set(secondDrain, {
+      transactionHash: secondDrain,
+      status: '0x1',
+      blockNumber: numberToHex(++block),
+      logs: [
+        {
+          address: automator,
+          topics: encodeEventTopics({
+            abi: [opened],
+            args: { matchId, merchantId: matchId, sourceChainId: 1301n },
+          }),
+          data: encodeAbiParameters(
+            [
+              { type: 'address' },
+              { type: 'uint256' },
+              { type: 'uint256' },
+              { type: 'uint256' },
+            ],
+            [recipient, 200_000n, 199_400n, 30n],
+          ),
+        },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(calls).toHaveBeenCalledWith(
+        'Tidepool checkout drain receipt',
+        expect.objectContaining({ status: 'sweep-opened', matchId }),
+      ),
+    );
+    expect(basePayout).toBe(0n);
+    block++;
+    basePayout = 199_400n;
+    finalized = true;
+    await Promise.all(followups);
+    expect(basePayout).toBe(199_400n);
+    expect(calls).toHaveBeenCalledWith(
+      'Tidepool checkout match finalized',
+      expect.objectContaining({ matchId, decision: 1 }),
+    );
+    expect(live.settlements()).toBe(3);
+    expect(broadcast).toHaveLength(2);
+
+    const path = '/x402/signal/TEST';
+    const unpaid = await fetch(first.origin + path);
+    const challenge = decodePaymentRequiredHeader(
+      unpaid.headers.get('PAYMENT-REQUIRED') ?? '',
+    );
+    const payload = await live.client.createPaymentPayload({
+      ...challenge,
+      accepts: challenge.accepts.filter(
+        (terms) => terms.network === unichainNetwork,
+      ),
+    });
+    const retryKey = '93'.repeat(32);
+    const timedOutCheckout = await fetch(first.origin + path, {
+      headers: {
+        'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payload),
+        'HERMIT-PAYMENT-RETRY': retryKey,
+      },
+    });
+    expect(timedOutCheckout.status).toBe(200);
+    const { proofOfPayment } = await timedOutCheckout.json();
+    await vi.waitFor(() => expect(broadcast).toHaveLength(3));
+    await Promise.all(followups);
+    expect(warnings).toHaveBeenCalledWith(
+      'Tidepool checkout follow-up ended',
+      expect.objectContaining({ status: 'timed-out' }),
+    );
+    const pending = stores[0].pendingTransactions(
+      profile.reactiveLasna.chainId,
+      sweepSigner.address.toLowerCase(),
+    );
+    expect(pending).toMatchObject([{ hash: broadcast[2] }]);
+    expect(
+      stores[0].paymentForProof(unichainNetwork, proofOfPayment.txHash)
+        ?.settlement.success,
+    ).toBe(true);
+    const retry = await fetch(second.origin + path, {
+      headers: { 'HERMIT-PAYMENT-RETRY': retryKey },
+    });
+    expect(retry.status).toBe(200);
+    expect(followups).toHaveLength(3);
+    expect(broadcast).toHaveLength(3);
+  } finally {
+    await Promise.allSettled(followups);
+    calls.mockRestore();
+    warnings.mockRestore();
+    await Promise.all(servers.map((server) => server.close()));
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
+}, 10_000);

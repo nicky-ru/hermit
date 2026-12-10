@@ -213,7 +213,7 @@ export async function openPostgres(
             sql`SELECT data FROM payments WHERE id = ${id}`,
           );
           if (!prior) throw new Error('Missing payment after conflict');
-          return prior;
+          return { payment: prior, written: false };
         }
         if (record.settlement.success) {
           if (checkoutId)
@@ -226,7 +226,7 @@ export async function openPostgres(
             kind: 'payment',
           });
         }
-        return record;
+        return { payment: record, written: true };
       });
     },
     async recordCommit(record, call, txs) {

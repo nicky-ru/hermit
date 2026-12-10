@@ -67,6 +67,9 @@ const apiEnvSchema = z
     REACTIVE_LASNA_RPC_URL: z.string().url(),
     TIDEPOOL_PROFILE: z.string().min(1),
     BRAIN_PRIVATE_KEY: privateKeySchema,
+    TIDEPOOL_SWEEP_PRIVATE_KEY: privateKeySchema
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
     HERMIT_TREASURY_ADDRESS: evmAddressSchema,
     MIRRORED_VENUE_ADDRESS: evmAddressSchema,
     INVEST_AUTOMATOR_ADDRESS: evmAddressSchema
@@ -115,6 +118,19 @@ const apiEnvSchema = z
       .or(z.literal('').transform(() => undefined)),
   })
   .superRefine((env, ctx) => {
+    const sweepKey = env.TIDEPOOL_SWEEP_PRIVATE_KEY?.toLowerCase();
+    if (
+      sweepKey &&
+      [env.BRAIN_PRIVATE_KEY, env.DEMO_BUYER_PRIVATE_KEY].some(
+        (key) => key?.toLowerCase() === sweepKey,
+      )
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['TIDEPOOL_SWEEP_PRIVATE_KEY'],
+        message: 'A dedicated Lasna sweep signer is required',
+      });
+    }
     if (env.VERCEL_ENV === 'preview' || env.VERCEL_ENV === 'production') {
       if (!env.DATABASE_URL || env.HERMIT_DB_SCOPE !== env.VERCEL_ENV) {
         ctx.addIssue({

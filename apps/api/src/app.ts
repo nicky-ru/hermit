@@ -87,6 +87,9 @@ export async function createApp(deps: {
   metadataUrl?: string;
   feedbackUrl?: string;
   checkout?: ReturnType<typeof createCheckout>;
+  onConfirmed?: NonNullable<
+    Parameters<typeof createCheckout>[0]['onConfirmed']
+  >;
   vercelIngress?: boolean;
   writesEnabled?: boolean;
   agentId?: string;

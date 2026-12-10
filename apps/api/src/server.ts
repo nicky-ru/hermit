@@ -25,13 +25,18 @@ import { makeFeedbackSender } from './feedback.js';
 import { openPostgres } from './postgres.js';
 import { createResearch } from './research.js';
 import { openStore } from './store.js';
+import { createTidepoolSweep } from './tidepool-sweep.js';
 import { transactionJournal } from './transactions.js';
 import { createTreasury, indexReactiveHistory } from './treasury.js';
 import { createPaymentWallets, createX402 } from './x402-facilitator.js';
 
-export async function createRuntime(env: ApiEnv) {
+export async function createRuntime(
+  env: ApiEnv,
+  defer?: (task: Promise<void>) => void,
+) {
   const spec = strategySpecSchema.parse(strategyJson);
   const treasuryAddress = getAddress(env.HERMIT_TREASURY_ADDRESS);
+  const unichainVault = getAddress(env.UNI_VAULT_ADDRESS);
   const venue = getAddress(env.MIRRORED_VENUE_ADDRESS);
   const tidepool = loadTidepoolConfig(env.TIDEPOOL_PROFILE);
   const wallets = createPaymentWallets({
@@ -51,7 +56,7 @@ export async function createRuntime(env: ApiEnv) {
       base: { usdc: tidepool.baseSepolia.usdc, recipient: treasuryAddress },
       unichain: {
         usdc: tidepool.unichainSepolia.usdc,
-        recipient: getAddress(env.UNI_VAULT_ADDRESS),
+        recipient: unichainVault,
       },
       ...(writesEnabled && env.DEMO_BUYER_PRIVATE_KEY
         ? { demoBuyerKey: env.DEMO_BUYER_PRIVATE_KEY as Hex }
@@ -97,7 +102,30 @@ export async function createRuntime(env: ApiEnv) {
       proofUrl: new URL('/api/proof', env.PUBLIC_BASE_URL).href,
     });
     const identityId = env.ERC8004_AGENT_ID;
-    const checkout = createCheckout({ research, payments, store });
+    const sweep =
+      writesEnabled && env.TIDEPOOL_SWEEP_PRIVATE_KEY
+        ? createTidepoolSweep({
+            store,
+            profile: tidepool,
+            vault: unichainVault,
+            key: env.TIDEPOOL_SWEEP_PRIVATE_KEY as Hex,
+            rpc: env.REACTIVE_LASNA_RPC_URL,
+          })
+        : undefined;
+    const checkout = createCheckout({
+      research,
+      payments,
+      store,
+      ...(sweep
+        ? {
+            onConfirmed(payment) {
+              const task = sweep(payment);
+              if (defer) defer(task);
+              else return task;
+            },
+          }
+        : {}),
+    });
     const app = await createApp({
       checkout,
       writesEnabled,
@@ -235,7 +263,7 @@ export async function createRuntime(env: ApiEnv) {
 if (import.meta.main) {
   try {
     const env = parseApiEnv(process.env);
-    const runtime = await createRuntime(env);
+    const runtime = await createRuntime(env, (task) => void task);
     const server = runtime.app.listen(env.PORT, '127.0.0.1', () => {
       console.info(`Hermit API listening on port ${env.PORT}`);
     });

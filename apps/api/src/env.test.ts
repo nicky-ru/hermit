@@ -56,4 +56,22 @@ describe('API fail-closed env validation', () => {
     zeroAddrEnv.HERMIT_TREASURY_ADDRESS = `0x${'0'.repeat(40)}`;
     expect(() => parseApiEnv(zeroAddrEnv)).toThrow();
   });
+
+  it('requires a dedicated signer when the checkout sweep is configured', () => {
+    expect(
+      parseApiEnv(makeValidEnv()).TIDEPOOL_SWEEP_PRIVATE_KEY,
+    ).toBeUndefined();
+    expect(() =>
+      parseApiEnv({
+        ...makeValidEnv(),
+        TIDEPOOL_SWEEP_PRIVATE_KEY: 'invalid',
+      }),
+    ).toThrow(/TIDEPOOL_SWEEP_PRIVATE_KEY/);
+    expect(() =>
+      parseApiEnv({
+        ...makeValidEnv(),
+        TIDEPOOL_SWEEP_PRIVATE_KEY: makeValidEnv().BRAIN_PRIVATE_KEY,
+      }),
+    ).toThrow(/dedicated Lasna sweep signer/);
+  });
 });

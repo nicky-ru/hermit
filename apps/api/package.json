@@ -17,6 +17,7 @@
   "dependencies": {
     "@hermit/agent-core": "workspace:*",
     "@hermit/base-stocks": "workspace:*",
+    "@vercel/functions": "^3.12.2",
     "@x402/core": "^2.33.0",
     "@x402/evm": "^2.33.0",
     "ai": "^6.0.343",
