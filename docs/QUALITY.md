@@ -18,7 +18,7 @@ Maturity labels used in this contract:
 | Unit tests | `pnpm test:ci` (`vitest run`, offline, in-memory fakes, no live keys) | proven |
 | Dead code | `pnpm lint:knip` (`knip`, default fail) | proven script, added to CI |
 | Duplication | `pnpm lint:jscpd` (`jscpd`, threshold `5`, `minLines: 5`, `minTokens: 50`, ignoring tests/generated/artifacts/vendor/lockfiles) | proven config, added to CI |
-| Secrets | `gitleaks protect --staged --redact` on commit, `gitleaks detect` in CI | added |
+| Secrets | `gitleaks protect --staged --redact` on commit, `gitleaks git --redact` in CI | added |
 | SAST | Semgrep on PRs (Semgrep Cloud GitHub App or `semgrep ci`) | proven |
 | Contract lint | `pnpm --filter @hermit/contracts lint` (`solhint "contracts/**/*.sol"` extending `solhint:recommended`, pinned compiler `0.8.29`) | contracts, not yet production-proven |
 | Contract tests + build | `pnpm --filter @hermit/contracts test` (`hardhat test`) and `pnpm --filter @hermit/contracts build` (`hardhat build`) | contracts, not yet production-proven |
@@ -62,7 +62,7 @@ Run `pnpm verify` locally before every push; **never push red**.
 - **Triggers:** `push` to `main` and `pull_request` (`opened`, `synchronize`).
 - **Workflow Hygiene:** Third-party GitHub Actions pinned by commit SHA, `concurrency` cancels in-progress runs per ref, Node (`24`) and `pnpm` (`packageManager`) versions pinned.
 - **Jobs:**
-  1. **`verify`:** Checkout, `pnpm install --frozen-lockfile`, `gitleaks detect --no-git --source . --redact` (or `gitleaks detect`), `pnpm verify`. Cache Hardhat artifacts keyed on contracts config (`packages/contracts/**`).
+  1. **`verify`:** Fetch full history, run `pnpm install --frozen-lockfile`, scan the checked-out history including root commits and merge diffs with `gitleaks git --redact`, then run `pnpm verify`. Cache Hardhat artifacts keyed on contracts config (`packages/contracts/**`).
   2. **`build`:** Same setup, `pnpm build`.
   3. **`e2e` (active when UI/browser demo suite is present):** Playwright, Chromium, `forbidOnly: true`, `retries: 2` on CI.
 
@@ -124,7 +124,7 @@ Run `pnpm verify` locally before every push; **never push red**.
 - Offline Vitest unit suite (`pnpm test:ci`)
 - Smart contract lint, tests, and build (`pnpm contracts:verify`) whenever contracts exist/change
 - `.env*` gitignored + `.env.example` committed
-- Gitleaks secret scanning (`protect --staged` + `detect`)
+- Gitleaks secret scanning (`protect --staged` + `git`)
 - Zero secrets behind client-exposed prefixes (`VITE_`)
 - Husky hooks intact (never `--no-verify` or `HUSKY=0`)
 - Public repository with MIT `LICENSE`
