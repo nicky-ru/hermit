@@ -104,37 +104,14 @@ Edit `packages/base-stocks/src/strategy.default.json` (validated at startup agai
 3. **ERC-8004 `ValidationRegistry` (`0x8004Cb1BF31DAf7788923b405b754f57acEB4272`):** Independent zkTLS/TEE attestation of Base Mainnet API/DEX snapshots plus an automated outcome-grading oracle posting `0–100` calibration scores on-chain.
 4. **Non-US Base Mainnet Launch & Ecosystem Distribution:** Swap `IStockExecutionAdapter` to live Aerodrome B20 pools, mirror ERC-8004 identity on Base Mainnet (`0x8004A1...`), list on x402 Bazaar, publish a `@coinbase/agentkit` ActionProvider for buyer agents, and evaluate a revenue-subsidized co-investment vault.
 
-## 6. Deploying the Day 3 Desk
+## 6. Deploying the Desk
 
-Run the frontend on Vercel and the Express API on a long-lived Node 24 host. The API maintains one SQLite checkout ledger and runs the chain indexer continuously. Keep one API process per ledger on a persistent volume, with the Brain and demo buyer keys in the host's secret store. Restore the existing ledger with SQLite's online backup command if carrying over receipts. Use a dedicated funded Base Sepolia demo buyer address distinct from the ERC-8004 owner.
-
-1. On the API host, install with `pnpm install --frozen-lockfile`. Set the variables in `.env.example`, including an absolute `SQLITE_PATH` on the persistent volume and `PUBLIC_BASE_URL` equal to the public HTTPS API origin. Start `pnpm --filter @hermit/api start` under the host's process manager. The server listens on loopback. Terminate HTTPS on the same host and reverse proxy to its `PORT`. For example, in Caddy:
-
-   ```caddyfile
-   api.example.com {
-     reverse_proxy 127.0.0.1:3001
-   }
-   ```
-
-   Serve `/api`, `/x402`, `/discovery`, and `/.well-known` from the same API. Preserve x402 headers, `HERMIT-PAYMENT-RETRY`, and `Retry-After`. Avoid caching purchase, feedback, or proof responses. The built-in demo rate limiter uses the connection IP by default. Apply per-client limits at the ingress when serving through a reverse proxy.
-
-2. In Vercel use the `apps/web` root, enable access to the monorepo root, and select Node 24. Set `HERMIT_API_ORIGIN` to the HTTPS API origin before the Vercel build. [`apps/web/vercel.ts`](../apps/web/vercel.ts) routes `/playground` to the app and forwards the JSON API, x402, and discovery routes. ERC-8004 metadata is served from the API hostname because Vercel reserves `/.well-known`. [Vercel rewrites](https://vercel.com/docs/routing/rewrites)
-
-3. Probe both public web routes and `GET /api/proof`. `GET /x402/brief` should return `402` and a `PAYMENT-REQUIRED` header without submitting a payment. For local development use `pnpm --filter @hermit/web dev` with the local API, or `pnpm --filter @hermit/web dev:fixtures` for deterministic data.
-
-### Register and verify the Base Sepolia profile
-
-With the API public, set the same `PUBLIC_BASE_URL` in the shell or local `.env`. Keep `ERC8004_AGENT_ID` unset for initial registration. Use the Hardhat keystore signer for the profile owner.
+Use the [deployment runbook](DEPLOYMENT.md) for Vercel Services, Neon, the private worker, and migration and rollback. For the SQLite reference, set `SQLITE_PATH` to a writable local volume and run these commands from the repository root in separate processes.
 
 ```sh
-pnpm --filter @hermit/contracts exec tsx scripts/register-erc8004.ts
-pnpm --filter @hermit/contracts exec tsx scripts/register-erc8004.ts --apply
+pnpm --filter @hermit/api start
+pnpm --filter @hermit/api worker
+pnpm --filter @hermit/web dev
 ```
 
-The first command reads metadata, the profile image, and chain ID. The second command prints the broadcast hash and waits for the `Registered` event. If waiting fails after broadcast, look up the printed transaction to recover the agent ID before running any further register command. Set `ERC8004_AGENT_ID` on the API host and restart the service. Then run the script with `--verify=<agent-id>` to check the on-chain `tokenURI` and the advertised registration. Verify the agent link in the desk opens its [Base Sepolia profile on 8004scan](https://testnet.8004scan.io/).
-
-### Verify paid feedback and the execution record
-
-- A read-only smoke uses the existing receipt, the receipt's chain explorer, and `GET /api/proof`. With an agent ID configured, `GET /api/feedback/payload/<chain-id>/<tx-hash>/<rating>` serves the public metadata for a confirmed receipt. Before registration it returns `503`.
-- To exercise the on-chain write after deployment, make an explicitly authorized demo purchase, leave its original browser session open, and use **Rate brief on ERC-8004**. The API authenticates the original checkout key, verifies the confirmed receipt in SQLite, signs as the original demo payer, and submits the metadata URI and its Keccak-256 hash. Compare the BaseScan `NewFeedback` event, JSON `proofOfPayment`, and the 8004scan profile. The demo payer needs Base Sepolia ETH for the feedback transaction even if the purchase settled on Unichain.
-- A confirmed x402 receipt proves payment. Use a source-linked on-chain event for a receipt-specific Tidepool sweep, a Base Sepolia commitment transaction for a committed thesis, and the indexed `RebalanceExecuted` event for the corresponding epoch. A pooled Base inflow alone cannot identify which Unichain receipt funded it. Use the direct Base rail to demonstrate settlement independently of Tidepool, and keep `HOLD`, pending sweeps, and unavailable PnL visible when those are the observed states.
+The Vite dev proxy forwards same-origin browser requests to the local API. Run `pnpm --filter @hermit/web dev:fixtures` to use deterministic fixtures.

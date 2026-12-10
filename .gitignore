@@ -167,3 +167,5 @@ packages/contracts/ignition/deployments
 *.sqlite*
 playwright-report
 test-results
+
+.vercel

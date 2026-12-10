@@ -22,7 +22,9 @@ try {
     throw error;
 }
 
-const publicUrl = new URL(process.env.PUBLIC_BASE_URL ?? '');
+const publicUrl = new URL(
+  process.env.ERC8004_METADATA_ORIGIN || process.env.PUBLIC_BASE_URL || '',
+);
 if (
   publicUrl.protocol !== 'https:' ||
   publicUrl.username ||
@@ -31,7 +33,9 @@ if (
   publicUrl.search ||
   publicUrl.hash
 )
-  throw new Error('PUBLIC_BASE_URL must be the public HTTPS API origin');
+  throw new Error(
+    'ERC8004_METADATA_ORIGIN or PUBLIC_BASE_URL must be the stable HTTPS metadata origin',
+  );
 const uri = new URL('/.well-known/agent-registration.json', publicUrl).href;
 const response = await fetch(uri, {
   redirect: 'error',

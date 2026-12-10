@@ -1,0 +1,9 @@
+.git
+.vercel
+**/.env*
+**/*.sqlite*
+**/node_modules
+**/dist
+**/coverage
+**/cache
+**/artifacts
