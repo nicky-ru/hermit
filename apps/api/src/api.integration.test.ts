@@ -230,10 +230,12 @@ async function fixture() {
   const reconcileCommit = vi
     .fn<import('./checkout.js').Service['reconcileCommit']>()
     .mockResolvedValue(undefined);
+  const submitFeedback = vi.fn(async () => numberToHex(49, { size: 32 }));
   async function listen(store: Store) {
     const app = await createApp({
       publicUrl: 'https://example.com',
       agentId: '3',
+      submitFeedback,
       basket: ['TEST', 'OTHER'],
       store,
       research: {
@@ -247,7 +249,11 @@ async function fixture() {
           calls: store.calls(),
           toolTrace: [],
           transactionHistory: store.history(),
-          grades: store.grades(),
+          grades: store.gradesWithCalls(),
+          activity: {
+            paidRequests: store.activity().paidRequests,
+            observedSweepUsdc: '0',
+          },
           toolScoreboard: [],
           strategy: strategySpecSchema.parse({
             name: 'Test',
@@ -385,6 +391,41 @@ it('challenges on both rails, validates retry ownership, and hosts confirmed pay
         proofOfPayment: { txHash: hash, fromAddress: buyer.address },
       },
     });
+    const feedbackBody = { chainId: 84532, txHash: hash, value: 80 };
+    const feedbackRequest = (key: string) =>
+      fetch(`${origin}/api/feedback/submit`, {
+        method: 'POST',
+        headers: checkoutHeaders(key),
+        body: JSON.stringify(feedbackBody),
+      });
+    expect((await feedbackRequest('ee'.repeat(32))).status).toBe(403);
+    const feedbackTx = await feedbackRequest(retry);
+    expect(feedbackTx.status).toBe(200);
+    expect(await feedbackTx.json()).toEqual({
+      txHash: numberToHex(49, { size: 32 }),
+    });
+    const feedbackFile = await fetch(
+      `${origin}/api/feedback/payload/84532/${hash}/80`,
+    );
+    expect(await feedbackFile.text()).toBe(
+      JSON.stringify({
+        agentRegistry:
+          'eip155:84532:0x8004A818BFB912233c491871b3d84c89A494BD9e',
+        agentId: 3,
+        clientAddress: `eip155:84532:${buyer.address}`,
+        createdAt: store.paymentForProof(baseNetwork, hash)?.receivedAt,
+        value: 80,
+        valueDecimals: 0,
+        tag1: 'starred',
+        endpoint: 'https://example.com/x402/signal/TEST',
+        proofOfPayment: {
+          chainId: '84532',
+          txHash: hash,
+          fromAddress: buyer.address,
+          toAddress: store.paymentForProof(baseNetwork, hash)?.toAddress,
+        },
+      }),
+    );
     const playground = await fetch(`${origin}/api/playground/buy`, {
       method: 'POST',
       headers: checkoutHeaders('24'.repeat(32)),

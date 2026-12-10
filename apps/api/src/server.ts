@@ -19,6 +19,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import { createApp } from './app.js';
 import { type ApiEnv, parseApiEnv } from './env.js';
+import { makeFeedbackSender } from './feedback.js';
 import { createResearch } from './research.js';
 import { openStore } from './store.js';
 import { createTreasury, indexReactiveHistory } from './treasury.js';
@@ -87,6 +88,16 @@ export async function createRuntime(env: ApiEnv) {
       research,
       payments,
       store,
+      ...(env.DEMO_BUYER_PRIVATE_KEY
+        ? {
+            submitFeedback: makeFeedbackSender({
+              key: env.DEMO_BUYER_PRIVATE_KEY as Hex,
+              rpc: env.BASE_SEPOLIA_RPC_URL,
+              client: wallets.basePublic,
+              store,
+            }),
+          }
+        : {}),
       ...(identityId === undefined
         ? {}
         : {
@@ -111,6 +122,14 @@ export async function createRuntime(env: ApiEnv) {
                   },
                 ],
               });
+              if (
+                tokenUri !==
+                new URL(
+                  '/.well-known/agent-registration.json',
+                  env.PUBLIC_BASE_URL,
+                ).href
+              )
+                return null;
               const buyer = env.DEMO_BUYER_PRIVATE_KEY;
               const addresses = buyer
                 ? [privateKeyToAccount(buyer as Hex).address]

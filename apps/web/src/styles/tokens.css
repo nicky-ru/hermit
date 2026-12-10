@@ -21,3 +21,12 @@
   --signal-neg: #b91c1c;
   --signal-warn: #b45309;
 }
+
+:root {
+  --font-ui: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+  --ink-on-coral: #070b12;
+  --accent-hermit-ink: #a83c17;
+  --accent-rail-cyan-ink: #08718a;
+  --bg-warn: #fff6e9;
+}

@@ -7,6 +7,7 @@ export const identityRegistryAbi = parseAbi([
   'function register(string agentURI) returns (uint256 agentId)',
   'function setAgentWallet(uint256 agentId, address newWallet, uint256 deadline, bytes signature)',
   'function getAgentWallet(uint256 agentId) view returns (address)',
+  'function ownerOf(uint256 agentId) view returns (address)',
   'function tokenURI(uint256 agentId) view returns (string)',
   'event Registered(uint256 indexed agentId, string agentURI, address indexed owner)',
 ]);
@@ -22,6 +23,7 @@ export function agentRegistration(publicUrl: string, agentId?: string) {
     name: 'Hermit',
     description:
       'Cited tokenized-stock market structure research and testnet treasury proof.',
+    image: new URL('/.well-known/hermit.svg', publicUrl).href,
     services: [
       { name: 'web', endpoint: new URL('/api/proof', publicUrl).href },
     ],

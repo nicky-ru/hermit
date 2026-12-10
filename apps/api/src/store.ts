@@ -63,6 +63,12 @@ export interface CheckoutIntent {
   readonly failure?: string;
 }
 
+interface SignedFeedback {
+  hash: Hex;
+  serialized: Hex;
+  nonce: number;
+}
+
 export interface TxRecord {
   readonly network: string;
   readonly hash: Hex;
@@ -76,6 +82,8 @@ export interface TxRecord {
     | 'rebalance'
     | 'tidepoolSweep';
   readonly block?: string;
+  readonly epoch?: string;
+  readonly swapsCount?: string;
   readonly logIndex?: number;
   readonly treasury?: string;
   readonly netFundingUsdc?: string;
@@ -119,6 +127,9 @@ export function openStore(path: string) {
       ordinal INTEGER PRIMARY KEY, network TEXT NOT NULL, hash TEXT NOT NULL, kind TEXT NOT NULL,
       log_index INTEGER NOT NULL, data TEXT NOT NULL,
       UNIQUE(network, hash, kind, log_index)
+    );
+    CREATE TABLE IF NOT EXISTS feedback_submissions (
+      payment_id TEXT PRIMARY KEY REFERENCES payments(id), data TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, next_block TEXT NOT NULL);
   `);
@@ -165,6 +176,18 @@ export function openStore(path: string) {
   const writeCursor =
     db.prepare(`INSERT INTO cursors VALUES (?, ?) ON CONFLICT(name)
     DO UPDATE SET next_block = excluded.next_block`);
+
+  const readGrades =
+    db.prepare(`SELECT g.data, g.call_id FROM grades g JOIN calls c ON c.id = g.call_id
+    WHERE (? IS NULL OR g.ticker = ?) AND (? IS NULL OR c.market_open = ?)
+    ORDER BY c.observed_at DESC, g.horizon, g.ticker`);
+  function gradeRows(
+    ticker: string | null = null,
+    marketOpen: boolean | null = null,
+  ) {
+    const market = marketOpen === null ? null : Number(marketOpen);
+    return readGrades.all(ticker, ticker, market, market);
+  }
 
   const insertTx = (tx: TxRecord) =>
     writeTx.run(
@@ -261,6 +284,26 @@ export function openStore(path: string) {
       const row = readPayment.get(id);
       return row ? json<PaymentRecord>(row) : undefined;
     },
+    feedbackSubmission(paymentId: string) {
+      const row = db
+        .prepare('SELECT data FROM feedback_submissions WHERE payment_id = ?')
+        .get(paymentId);
+      return row ? json<SignedFeedback>(row) : undefined;
+    },
+    latestFeedbackSubmission() {
+      const row = db
+        .prepare(
+          'SELECT data FROM feedback_submissions ORDER BY rowid DESC LIMIT 1',
+        )
+        .get();
+      return row ? json<SignedFeedback>(row) : undefined;
+    },
+    saveFeedbackSubmission(paymentId: string, signed: SignedFeedback) {
+      db.prepare('INSERT INTO feedback_submissions VALUES (?, ?)').run(
+        paymentId,
+        JSON.stringify(signed),
+      );
+    },
     paymentForProof(network: string, hash: Hex) {
       const row = db
         .prepare('SELECT data FROM payments WHERE network = ? AND tx_hash = ?')
@@ -327,17 +370,31 @@ export function openStore(path: string) {
         .all()
         .map(json<CallSnapshot>),
     grades(ticker: string | null = null, marketOpen: boolean | null = null) {
-      return db
-        .prepare(`SELECT g.data FROM grades g JOIN calls c ON c.id = g.call_id
-        WHERE (? IS NULL OR g.ticker = ?) AND (? IS NULL OR c.market_open = ?)
-        ORDER BY c.observed_at DESC, g.horizon, g.ticker`)
-        .all(
-          ticker,
-          ticker,
-          marketOpen === null ? null : Number(marketOpen),
-          Number(marketOpen),
-        )
-        .map(json<Grade>);
+      return gradeRows(ticker, marketOpen).map(json<Grade>);
+    },
+    gradesWithCalls() {
+      return gradeRows().map((row) => ({
+        ...json<Grade>(row),
+        callId: String(row.call_id),
+      }));
+    },
+    activity() {
+      const paidRequests = Number(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM tx_history WHERE kind = 'payment'",
+          )
+          .get()?.count ?? 0,
+      );
+      const observed = db
+        .prepare("SELECT data FROM tx_history WHERE kind = 'tidepoolSweep'")
+        .all();
+      const observedSweepUsdc = observed.reduce(
+        (total, row) =>
+          total + BigInt(json<TxRecord>(row).netFundingUsdc ?? '0'),
+        0n,
+      );
+      return { paidRequests, observedSweepUsdc };
     },
     history: () =>
       db

@@ -14,6 +14,7 @@ import {
   keccak256,
   parseAbi,
   parseAbiItem,
+  parseEventLogs,
   parseUnits,
   stringToHex,
   toHex,
@@ -167,55 +168,82 @@ export function createTreasury(input: {
     return { target, tickers };
   }
 
+  function commitment(log: {
+    transactionHash: Hex;
+    blockNumber: bigint;
+    logIndex: number;
+    args: { epoch: bigint };
+  }): TxRecord {
+    return {
+      network: baseNetwork,
+      kind: 'weightsCommitted',
+      hash: log.transactionHash,
+      block: log.blockNumber.toString(),
+      epoch: log.args.epoch.toString(),
+      logIndex: log.logIndex,
+    };
+  }
+
   async function scanHistory(fromBlock: bigint, toBlock: bigint) {
-    const [inbound, outbound, rebalances, buys, sales] = await Promise.all([
-      client.getLogs({
-        address: usdc,
-        event: transferred,
-        args: { to: treasury },
-        fromBlock,
-        toBlock,
-        strict: true,
-      }),
-      client.getLogs({
-        address: usdc,
-        event: transferred,
-        args: { from: treasury },
-        fromBlock,
-        toBlock,
-        strict: true,
-      }),
-      client.getLogs({
-        address: treasury,
-        event: rebalanced,
-        fromBlock,
-        toBlock,
-        strict: true,
-      }),
-      client.getLogs({
-        address: venue,
-        event: purchased,
-        args: { buyer: treasury, recipient: treasury },
-        fromBlock,
-        toBlock,
-        strict: true,
-      }),
-      client.getLogs({
-        address: venue,
-        event: sold,
-        args: { seller: treasury, recipient: treasury },
-        fromBlock,
-        toBlock,
-        strict: true,
-      }),
-    ]);
+    const [inbound, outbound, rebalances, buys, sales, commits] =
+      await Promise.all([
+        client.getLogs({
+          address: usdc,
+          event: transferred,
+          args: { to: treasury },
+          fromBlock,
+          toBlock,
+          strict: true,
+        }),
+        client.getLogs({
+          address: usdc,
+          event: transferred,
+          args: { from: treasury },
+          fromBlock,
+          toBlock,
+          strict: true,
+        }),
+        client.getLogs({
+          address: treasury,
+          event: rebalanced,
+          fromBlock,
+          toBlock,
+          strict: true,
+        }),
+        client.getLogs({
+          address: venue,
+          event: purchased,
+          args: { buyer: treasury, recipient: treasury },
+          fromBlock,
+          toBlock,
+          strict: true,
+        }),
+        client.getLogs({
+          address: venue,
+          event: sold,
+          args: { seller: treasury, recipient: treasury },
+          fromBlock,
+          toBlock,
+          strict: true,
+        }),
+        client.getLogs({
+          address: treasury,
+          event: committed,
+          fromBlock,
+          toBlock,
+          strict: true,
+        }),
+      ]);
     const txs: TxRecord[] = rebalances.map((log) => ({
       network: baseNetwork,
       kind: 'rebalance',
       hash: log.transactionHash,
+      epoch: log.args.epoch.toString(),
+      swapsCount: log.args.swapsCount.toString(),
       block: log.blockNumber.toString(),
       logIndex: log.logIndex,
     }));
+    txs.push(...commits.map(commitment));
     for (const log of [...buys, ...sales]) {
       const args = log.args;
       const buy = 'tokenOut' in args;
@@ -291,13 +319,7 @@ export function createTreasury(input: {
           throw new Error(
             'Previously committed thesis is awaiting chain history',
           );
-        return [
-          {
-            network: baseNetwork,
-            kind: 'weightsCommitted',
-            hash: event.transactionHash,
-          },
-        ] satisfies TxRecord[];
+        return [commitment(event)];
       }
       if (
         !target.assets.length ||
@@ -367,10 +389,19 @@ export function createTreasury(input: {
       });
       await requireSuccess(synced);
       const hash = await wallet.writeContract(commit);
-      await requireSuccess(hash);
+      const receipt = await requireSuccess(hash);
+      const event = parseEventLogs({
+        abi: [committed],
+        logs: receipt.logs.filter(
+          (log) => log.address.toLowerCase() === treasury.toLowerCase(),
+        ),
+        strict: true,
+      }).find((log) => log.args.thesisHash === thesisHash);
       return [
         { network: baseNetwork, kind: 'priceSync', hash: synced },
-        { network: baseNetwork, kind: 'weightsCommitted', hash },
+        event
+          ? commitment(event)
+          : { network: baseNetwork, kind: 'weightsCommitted', hash },
       ] satisfies TxRecord[];
     },
 
@@ -388,13 +419,7 @@ export function createTreasury(input: {
         });
         const match = logs[0];
         if (match) {
-          return [
-            {
-              network: baseNetwork,
-              kind: 'weightsCommitted',
-              hash: match.transactionHash,
-            },
-          ] satisfies TxRecord[];
+          return [commitment(match)];
         }
         if (
           toBlock < head &&

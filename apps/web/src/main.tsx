@@ -1,0 +1,185 @@
+import '@fontsource/geist/latin-400.css';
+import '@fontsource/geist/latin-500.css';
+import '@fontsource/geist/latin-600.css';
+import '@fontsource/geist-mono/latin-400.css';
+import './styles/tokens.css';
+import './styles/desk.css';
+import { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Desk, DeskLoading } from './desk.js';
+import { mockProof, mockPurchase } from './fixtures/mock-proof.js';
+import { useCheckout, useProof } from './live.js';
+import type { CheckoutState, Order, Proof } from './model.js';
+import { Playground } from './playground.js';
+import { Button, Panel, StatusPill } from './ui/index.js';
+
+function App() {
+  const playground = location.pathname === '/playground';
+  const { proof, error, reload } = useProof();
+  return (
+    <>
+      <Telemetry proof={proof} playground={playground} />
+      <main className="shell">
+        {error || proof?.degraded.length ? (
+          <div className="notice live-notice" role="status">
+            <span>
+              {[error, ...(proof?.degraded ?? [])].filter(Boolean).join(' · ')}
+            </span>
+            <Button onClick={reload}>Retry proof</Button>
+          </div>
+        ) : null}
+        {playground ? (
+          <LivePlayground proof={proof} reload={reload} />
+        ) : proof ? (
+          <Desk proof={proof} />
+        ) : error ? (
+          <Panel title="Research Desk">
+            <p className="empty">Public proof is unavailable.</p>
+          </Panel>
+        ) : (
+          <DeskLoading />
+        )}
+      </main>
+      <Footer />
+    </>
+  );
+}
+
+function LivePlayground({
+  proof,
+  reload,
+}: {
+  proof: Proof | null;
+  reload: () => void;
+}) {
+  return <Playground proof={proof} {...useCheckout(reload)} />;
+}
+
+function FixtureApp() {
+  const playground = location.pathname === '/playground';
+  const [order, setOrder] = useState<Order>({
+    tier: 'brief',
+    chain: 'unichain-sepolia',
+  });
+  const fixtureState = new URLSearchParams(location.search).get('state');
+  const [checkout, setCheckout] = useState<CheckoutState>(
+    fixtureState === 'paid'
+      ? { status: 'paid', purchase: mockPurchase }
+      : { status: 'idle' },
+  );
+  const proof =
+    fixtureState === 'empty'
+      ? {
+          ...mockProof,
+          calls: [],
+          grades: [],
+          toolScoreboard: [],
+          toolTrace: [],
+          transactionHistory: [],
+        }
+      : mockProof;
+  return (
+    <>
+      <Telemetry proof={proof} playground={playground} />
+      <main className="shell">
+        {playground ? (
+          <Playground
+            proof={proof}
+            order={order}
+            checkout={checkout}
+            onOrder={setOrder}
+            onBuy={() =>
+              setCheckout({ status: 'paid', purchase: mockPurchase })
+            }
+            onReset={() => setCheckout({ status: 'idle' })}
+            feedback={{ busy: false }}
+            onFeedback={() => undefined}
+          />
+        ) : (
+          <Desk proof={proof} />
+        )}
+      </main>
+      <Footer />
+    </>
+  );
+}
+
+function Footer() {
+  return (
+    <footer className="shell footer">
+      <span>Hermit · Public research and testnet execution</span>
+      <a href="/api/proof">Proof JSON ↗</a>
+    </footer>
+  );
+}
+
+function Telemetry({
+  proof,
+  playground,
+}: {
+  proof: Proof | null;
+  playground: boolean;
+}) {
+  const agent = proof?.identity.registrations[0];
+  const market = proof?.strip[0]?.isMarketOpen;
+  return (
+    <header className="telemetry">
+      <div className="shell telemetry-inner">
+        <a href="/" className="brand" aria-label="Hermit Research Desk">
+          <svg
+            aria-hidden="true"
+            width="23"
+            height="20"
+            viewBox="0 0 24 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M6 10c0-3 2.5-5 6-5s6 2 6 5v3c0 2-2.7 3-6 3s-6-1-6-3v-3Zm0 2-4-2V6m16 6 4-2V6M2 6V4m0 2 2-2m18 2V4m0 2-2-2M8 15l-3 3m11-3 3 3M10 8h.01M14 8h.01" />
+          </svg>
+          <span>Hermit</span>
+        </a>
+        <div className="telemetry-status">
+          {agent && proof?.identity.onchain ? (
+            <a
+              href={`https://testnet.8004scan.io/agents/base-sepolia/${agent.agentId}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <StatusPill tone="coral">
+                ERC-8004 <span className="mono">#{agent.agentId}</span> ↗
+              </StatusPill>
+            </a>
+          ) : (
+            <StatusPill>
+              ERC-8004 · {agent ? 'Unverified' : 'Unavailable'}
+            </StatusPill>
+          )}
+          <StatusPill
+            tone={market === undefined ? 'neutral' : market ? 'pos' : 'warn'}
+          >
+            {market === undefined
+              ? 'Market status unavailable'
+              : market
+                ? 'NYSE Open'
+                : 'Stale-NAV / Off-Hours'}
+          </StatusPill>
+        </div>
+        <Button
+          href={playground ? '/' : '/playground'}
+          variant={playground ? 'secondary' : 'primary'}
+        >
+          {playground ? '← Research Desk' : 'Buy & Watch Playground ↗'}
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+const root = document.getElementById('root');
+if (root)
+  createRoot(root).render(
+    import.meta.env.MODE === 'fixtures' ? <FixtureApp /> : <App />,
+  );

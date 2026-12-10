@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { agentRegistration, ERC8004_REPUTATION } from '@hermit/base-stocks';
 import {
   decodePaymentSignatureHeader,
@@ -22,6 +22,7 @@ import {
   retryKeySchema,
   type Service,
 } from './checkout.js';
+import type { makeFeedbackSender } from './feedback.js';
 import type { PaymentRecord, Store } from './store.js';
 import { networks, type Payments } from './x402-facilitator.js';
 
@@ -104,6 +105,7 @@ export async function createApp(deps: {
   payments: Payments;
   store: Store;
   readIdentity?: () => Promise<unknown>;
+  submitFeedback?: ReturnType<typeof makeFeedbackSender>;
 }) {
   const { research, payments, store, publicUrl, basket, agentId } = deps;
   const order = createCheckout(deps);
@@ -220,6 +222,7 @@ export async function createApp(deps: {
     if (!purchase?.settlement.success)
       throw new ApiError(404, 'Confirmed payment not found');
     return {
+      purchase,
       payload: {
         agentRegistry:
           agentRegistration(publicUrl, agentId).registrations[0]
@@ -239,13 +242,62 @@ export async function createApp(deps: {
       ).href,
     };
   };
-  app.post(feedbackPath, (req, res) =>
-    res.json(feedback(req.body?.chainId, req.body?.txHash, req.body?.value)),
-  );
+  app.post(feedbackPath, (req, res) => {
+    const { payload, uri } = feedback(
+      req.body?.chainId,
+      req.body?.txHash,
+      req.body?.value,
+    );
+    return res.json({ payload, uri });
+  });
   app.get(`${feedbackPath}/:chainId/:txHash/:value`, (req, res) =>
-    res.json(
-      feedback(req.params.chainId, req.params.txHash, req.params.value).payload,
-    ),
+    res
+      .type('json')
+      .send(
+        JSON.stringify(
+          feedback(req.params.chainId, req.params.txHash, req.params.value)
+            .payload,
+        ),
+      ),
+  );
+  app.post('/api/feedback/submit', async (req, res) => {
+    if (!deps.submitFeedback || new URL(publicUrl).protocol !== 'https:')
+      throw new ApiError(
+        503,
+        'Paid feedback requires the public HTTPS deployment',
+      );
+    const retry = retryKeySchema.safeParse(req.get(retryHeader));
+    if (!retry.success)
+      throw new ApiError(403, 'The original checkout key is required');
+    const { purchase, payload, uri } = feedback(
+      req.body?.chainId,
+      req.body?.txHash,
+      req.body?.value,
+    );
+    const digest = createHash('sha256').update(retry.data).digest('hex');
+    if (purchase.retryDigest !== digest)
+      throw new ApiError(403, 'The original checkout key is required');
+    const txHash = await deps.submitFeedback({
+      paymentId: purchase.id,
+      payer: purchase.fromAddress,
+      agentId: BigInt(payload.agentId),
+      value: payload.value,
+      endpoint: payload.endpoint,
+      uri,
+      registrationUri: new URL(
+        '/.well-known/agent-registration.json',
+        publicUrl,
+      ).href,
+      json: JSON.stringify(payload),
+    });
+    return res.json({ txHash });
+  });
+  app.get('/.well-known/hermit.svg', (_req, res) =>
+    res
+      .type('image/svg+xml')
+      .send(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="3" fill="#f9f7f3"/><path d="M6 12c0-3 2.5-5 6-5s6 2 6 5v3c0 2-2.7 3-6 3s-6-1-6-3v-3Zm0 2-4-2V8m16 6 4-2V8M2 8V6m0 2 2-2m18 2V6m0 2-2-2M8 17l-3 3m11-3 3 3M10 10h.01M14 10h.01" fill="none" stroke="#a83c17" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      ),
   );
   app.get('/.well-known/agent-registration.json', (_req, res) =>
     res.json(agentRegistration(publicUrl, agentId)),

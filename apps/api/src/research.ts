@@ -14,6 +14,7 @@ import {
   stockCollectors,
 } from '@hermit/base-stocks';
 import type { LanguageModel } from 'ai';
+import { formatUnits } from 'viem';
 import { isRegularMarketHours } from './market-hours.js';
 import type { CallSnapshot, Store } from './store.js';
 import { hashJson, type Treasury } from './treasury.js';
@@ -202,7 +203,8 @@ export function createResearch(input: {
           : Promise.resolve([]),
         treasury.proof(market).catch(() => null),
       ]);
-      const grades = store.grades();
+      const grades = store.gradesWithCalls();
+      const activity = store.activity();
       return {
         strip,
         treasury: balance,
@@ -210,6 +212,10 @@ export function createResearch(input: {
         toolTrace: store.latestCall()?.decision.toolTrace ?? [],
         transactionHistory: store.history(),
         grades,
+        activity: {
+          paidRequests: activity.paidRequests,
+          observedSweepUsdc: formatUnits(activity.observedSweepUsdc, 6),
+        },
         toolScoreboard: toolScoreboard(grades),
         strategy: spec,
         degraded: [
