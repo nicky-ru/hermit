@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import type { Hex } from 'viem';
 import {
   type CallSnapshot,
+  type CheckoutExecution,
   type CheckoutIntent,
   type FeedbackMetadata,
   gradesForCall,
@@ -168,6 +169,27 @@ export async function openPostgres(
           AND data::jsonb ->> 'commitAttemptBlock' IS NULL`);
       return result.rowCount === 1;
     },
+    executions: (pending = false) =>
+      many<PaymentRecord>(
+        db,
+        sql`
+      SELECT data FROM payments WHERE data::jsonb -> 'execution' IS NOT NULL
+        AND (NOT ${pending}::boolean OR (data::jsonb #> '{execution,payout}' IS NULL
+          OR (data::jsonb ->> 'commitState' = 'pending' AND data::jsonb -> 'commitExpired' IS NULL)
+          OR (data::jsonb #> '{execution,commitment}' IS NOT NULL
+            AND data::jsonb #> '{execution,rebalance}' IS NULL
+            AND data::jsonb #> '{execution,rebalanceExpired}' IS NULL)))
+        ORDER BY CASE WHEN ${pending}::boolean THEN coalesce(data::jsonb #>> '{execution,checkedAt}', '') END,
+          data::jsonb ->> 'receivedAt' DESC, id
+        LIMIT ${pending ? 1 : 100}`,
+      ),
+    async saveExecution(id, execution: CheckoutExecution, txs = []) {
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`UPDATE payments SET data = jsonb_set(data::jsonb, '{execution}', ${JSON.stringify(execution)}::jsonb)::text
+          WHERE id = ${id}`);
+        for (const record of txs) await insertTx(tx, record);
+      });
+    },
     async pruneExpiredAuthorizations(now) {
       await db.execute(sql`UPDATE checkout_intents SET data = (data::jsonb #- '{authorization,payload}')::text
         WHERE valid_before <= ${now} AND data::jsonb #> '{authorization,payload}' IS NOT NULL`);
@@ -186,6 +208,7 @@ export async function openPostgres(
         db,
         sql`SELECT data FROM payments
       WHERE data::jsonb ->> 'commitState' = 'pending' AND data::jsonb ->> 'commitExpired' IS NULL
+        AND data::jsonb -> 'execution' IS NULL
       ORDER BY data::jsonb ->> 'receivedAt', id LIMIT 25`,
       ),
     async expireCommit(id) {

@@ -53,6 +53,11 @@ const drainData = encodeFunctionData({
 const gas = 2_000_000n;
 const maxPriorityFeePerGas = 1n;
 
+export function sweepLease(profile: TidepoolProfile) {
+  const { chainId, coordinator } = profile.reactiveLasna;
+  return `tidepool-drain:${chainId}:${coordinator.toLowerCase()}:${profile.poolId}`;
+}
+
 export function createTidepoolSweep({
   store,
   profile,
@@ -84,7 +89,7 @@ export function createTidepoolSweep({
   const client = createPublicClient({ chain, transport });
   const account = privateKeyToAccount(key);
   const signer = account.address.toLowerCase();
-  const lease = `tidepool-drain:${chainId}:${coordinator.toLowerCase()}:${poolId}`;
+  const lease = sweepLease(profile);
   const leaseSeconds = Math.ceil(timeoutMs / 1_000) + 30;
   const currentAutomator = () =>
     client.readContract({
@@ -331,17 +336,19 @@ export function createTidepoolSweep({
     let snapshotAfter: TransactionReceipt | undefined;
     for (let attempt = 0; attempt < 2; ) {
       signal.throwIfAborted();
+      const operation = `${lease}:${paymentId}:${attempt}`;
+      const saved = await store.signedTransaction(operation);
       const block = await client.getBlockNumber({ cacheTime: 0 });
-      const target = await readyAutomator(block);
+      const target = saved
+        ? parseTransaction(saved.serialized).to
+        : await readyAutomator(block);
       if (
         target &&
-        (!snapshotAfter || (await snapshotsRefreshed(snapshotAfter, block)))
+        (saved ||
+          !snapshotAfter ||
+          (await snapshotsRefreshed(snapshotAfter, block)))
       ) {
-        const hash = await send(
-          target,
-          `${lease}:${paymentId}:${attempt}`,
-          ownsLease,
-        );
+        const hash = saved?.hash ?? (await send(target, operation, ownsLease));
         if (!hash) return;
         const receipt = await waitForReceipt(hash, signal);
         const result = logReceipt(receipt, target);

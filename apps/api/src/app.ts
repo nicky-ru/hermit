@@ -15,6 +15,7 @@ import { z } from 'zod';
 import {
   ApiError,
   type Checkout,
+  completedToolCalls,
   createCheckout,
   hashSchema,
   type Purchase,
@@ -322,9 +323,10 @@ export async function createApp(deps: {
     });
   });
   app.get('/api/proof', async (_req, res) => {
-    const [proof, registry] = await Promise.all([
+    const [proof, registry, executions] = await Promise.all([
       research.proof(),
       deps.readIdentity?.().catch(() => null),
+      store.executions(),
     ]);
     res.set('Cache-Control', 'no-store').json({
       ...proof,
@@ -335,6 +337,20 @@ export async function createApp(deps: {
         commitTx: call.commitTx,
         decision: { action: call.decision.action },
       })),
+      executions: executions.map(
+        ({ settlement, call, execution, commitExpired }) => ({
+          paymentTx: settlement.transaction,
+          thesisHash: call?.thesisHash,
+          action: call?.decision.action,
+          completedToolCalls: completedToolCalls(call),
+          payout: execution?.payout,
+          commitment: execution?.commitment,
+          callback: execution?.callback,
+          rebalance: execution?.rebalance,
+          commitmentExpired: commitExpired,
+          rebalanceExpired: execution?.rebalanceExpired,
+        }),
+      ),
       identity: {
         ...registrationDocument(publicUrl, metadataUrl, agentId),
         reputationRegistry: ERC8004_REPUTATION,

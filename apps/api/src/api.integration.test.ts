@@ -34,6 +34,11 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { expect, it, vi } from 'vitest';
 import { createApp } from './app.js';
+import {
+  createCheckout,
+  type Service,
+  type UnichainExecution,
+} from './checkout.js';
 import { connectPostgres, openPostgres } from './postgres.js';
 import type { SettlementReader } from './settlement.js';
 import { type CallSnapshot, openStore, type Store } from './store.js';
@@ -204,7 +209,7 @@ async function fixture() {
     spreadBps: -80,
     sourceUrl: 'https://example.com/pool',
   };
-  const brief = vi.fn(async (id: string) => {
+  const brief = vi.fn<Service['brief']>(async (id: string) => {
     const call: CallSnapshot = {
       id,
       thesisHash,
@@ -238,6 +243,8 @@ async function fixture() {
         network: baseNetwork,
         kind: 'weightsCommitted' as const,
         hash: commitHash,
+        block: '12',
+        epoch: '2',
       },
     ];
   });
@@ -257,8 +264,13 @@ async function fixture() {
     publicUrl = 'https://example.com',
     advertiseAgent = true,
     onConfirmed?: Parameters<typeof createApp>[0]['onConfirmed'],
+    executionOptions?: {
+      unichainExecution: UnichainExecution;
+      requireUnichainUpdate?: boolean;
+      requireUnichainToolCall?: boolean;
+    },
   ) {
-    const app = await createApp({
+    const deps: Parameters<typeof createApp>[0] = {
       publicUrl,
       ...(advertiseAgent ? { agentId: '3' } : {}),
       submitFeedback,
@@ -320,7 +332,9 @@ async function fixture() {
             undefined,
           ),
       },
-    });
+    };
+    const checkout = createCheckout({ ...deps, ...executionOptions });
+    const app = await createApp({ ...deps, checkout });
     const listener = app.listen(0, '127.0.0.1');
     await once(listener, 'listening');
     const address = listener.address();
@@ -328,6 +342,8 @@ async function fixture() {
       throw new Error('Test HTTP server did not start');
     return {
       origin: `http://127.0.0.1:${address.port}`,
+      maintain: checkout.maintain,
+      prepareUnichainDemo: checkout.prepareUnichainDemo,
       close: () =>
         new Promise<void>((resolve, reject) => {
           listener.close(() => {
@@ -777,6 +793,213 @@ it('serves the paid brief during an uncertain commitment and only reconciles on 
 
 const postgresTestUrl = process.env.HERMIT_TEST_DATABASE_URL;
 
+async function checkPayoutGatedCheckout(open: () => Store | Promise<Store>) {
+  const live = await fixture();
+  const key = 'a4'.repeat(32);
+  const matchId = numberToHex(180, { size: 32 });
+  const payoutTx = numberToHex(181, { size: 32 });
+  const callbackTx = numberToHex(182, { size: 32 });
+  const rebalanceTx = numberToHex(183, { size: 32 });
+  let payoutMined = false;
+  let ready = false;
+  const payout = vi.fn<UnichainExecution['payout']>(async () =>
+    payoutMined
+      ? {
+          matchId,
+          drainTx: numberToHex(184, { size: 32 }),
+          finalizationTx: numberToHex(185, { size: 32 }),
+          finalizationBlock: '10',
+          receipt: {
+            network: baseNetwork,
+            kind: 'tidepoolSweep',
+            hash: payoutTx,
+            block: '11',
+            netFundingUsdc: '199400',
+          },
+        }
+      : undefined,
+  );
+  const worker: UnichainExecution = {
+    vault: recipient,
+    payout,
+    ready: async () => ready,
+    rebalance: async (execution) =>
+      execution.commitment?.hash === live.commitHash
+        ? {
+            callback: {
+              network: 'eip155:5318007',
+              kind: 'reactiveCallback',
+              hash: callbackTx,
+              sourceTxHash: live.commitHash,
+            },
+            rebalance: {
+              network: baseNetwork,
+              kind: 'rebalance',
+              hash: rebalanceTx,
+              epoch: '2',
+              swapsCount: '1',
+            },
+          }
+        : undefined,
+  };
+  const listen = async () =>
+    live.listen(await open(), undefined, true, undefined, {
+      unichainExecution: worker,
+      requireUnichainUpdate: true,
+      requireUnichainToolCall: true,
+    });
+  const first = await listen();
+  try {
+    expect(await first.prepareUnichainDemo(key)).toEqual({
+      status: 'rejected',
+      error: 'Prepared research has no completed tool call',
+    });
+    expect(live.settlements()).toBe(0);
+    const prepare = live.brief.getMockImplementation();
+    if (!prepare) throw new Error('Missing fixture research');
+    live.brief.mockImplementationOnce(async (id) => {
+      const prepared = await prepare(id);
+      if (!prepared.commit) throw new Error('Missing fixture commitment');
+      const toolTrace = [
+        {
+          step: 1,
+          toolId: 'inspectPoolDepth',
+          input: { ticker: 'TEST' },
+          output: { available: true },
+          signals: [],
+          failed: false,
+        },
+      ];
+      const call = {
+        ...prepared.call,
+        decision: { ...prepared.call.decision, toolTrace },
+      };
+      return {
+        ...prepared,
+        call,
+        body: { ...prepared.body, toolTrace },
+        commit: { ...prepared.commit, call },
+      };
+    });
+    expect((await first.prepareUnichainDemo(key)).status).toBe('pending');
+    expect(live.settlements()).toBe(0);
+    const response = await buyBrief(first.origin, key);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      proofOfPayment: { txHash: hash },
+      result: { commitment: { status: 'pending' } },
+    });
+    await first.maintain();
+    expect(live.execute).not.toHaveBeenCalled();
+    payoutMined = true;
+    await first.maintain();
+    expect(live.execute).not.toHaveBeenCalled();
+  } finally {
+    await first.close();
+  }
+  const restarted = await listen();
+  try {
+    ready = true;
+    const retries = await Promise.all([
+      buyBrief(restarted.origin, key),
+      buyBrief(restarted.origin, key),
+    ]);
+    expect(retries.map((response) => response.status)).toEqual([200, 200]);
+    expect(live.execute).not.toHaveBeenCalled();
+    await restarted.maintain();
+    await restarted.maintain();
+    await restarted.maintain();
+    expect(payout).toHaveBeenCalledTimes(2);
+    expect(live.execute).toHaveBeenCalledOnce();
+    expect(live.brief).toHaveBeenCalledTimes(2);
+    expect(live.transferCount()).toBe(1);
+    const proof = await (await fetch(`${restarted.origin}/api/proof`)).json();
+    expect(proof.executions).toEqual([
+      expect.objectContaining({
+        paymentTx: hash,
+        thesisHash: live.thesisHash,
+        completedToolCalls: 1,
+        payout: expect.objectContaining({
+          matchId,
+          receipt: expect.objectContaining({ hash: payoutTx }),
+        }),
+        commitment: expect.objectContaining({
+          hash: live.commitHash,
+          epoch: '2',
+        }),
+        callback: expect.objectContaining({
+          hash: callbackTx,
+          sourceTxHash: live.commitHash,
+        }),
+        rebalance: expect.objectContaining({
+          hash: rebalanceTx,
+          epoch: '2',
+          swapsCount: '1',
+        }),
+      }),
+    ]);
+    expect(
+      proof.transactionHistory.filter(
+        (row: { hash: Hex }) => row.hash === payoutTx,
+      ),
+    ).toHaveLength(1);
+  } finally {
+    await restarted.close();
+  }
+}
+
+it('recovers the same Unichain checkout after payout and exposes its matching epoch in SQLite proof', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hermit-payout-gate-'));
+  try {
+    await checkPayoutGatedCheckout(() =>
+      openStore(join(dir, 'checkout.sqlite')),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('leaves a supervised HOLD brief unpaid', async () => {
+  const live = await fixture();
+  const prepare = live.brief.getMockImplementation();
+  if (!prepare) throw new Error('Missing fixture research');
+  live.brief.mockImplementationOnce(async (id) => {
+    const { body, call } = await prepare(id);
+    return {
+      body: { ...body, action: 'HOLD' },
+      call: { ...call, decision: { ...call.decision, action: 'HOLD' } },
+      commit: undefined,
+    };
+  });
+  const payout = vi.fn(async () => undefined);
+  const api = await live.listen(
+    openStore(':memory:'),
+    undefined,
+    true,
+    undefined,
+    {
+      requireUnichainUpdate: true,
+      unichainExecution: {
+        vault: recipient,
+        payout,
+        ready: async () => true,
+        rebalance: async () => undefined,
+      },
+    },
+  );
+  try {
+    const retry = 'a5'.repeat(32);
+    expect((await buyBrief(api.origin, retry)).status).toBe(402);
+    expect((await buyBrief(api.origin, retry)).status).toBe(402);
+    await api.maintain();
+    expect(live.brief).toHaveBeenCalledOnce();
+    expect(live.settlements()).toBe(0);
+    expect(payout).not.toHaveBeenCalled();
+  } finally {
+    await api.close();
+  }
+});
+
 async function withPostgres(run: (url: string) => Promise<void>) {
   if (!postgresTestUrl) throw new Error('HERMIT_TEST_DATABASE_URL is required');
   const schema = `hermit_test_${randomUUID().replaceAll('-', '')}`;
@@ -806,6 +1029,15 @@ async function withPostgres(run: (url: string) => Promise<void>) {
     await root.$client.end();
   }
 }
+
+it.skipIf(!postgresTestUrl)(
+  'recovers the payout-gated Unichain checkout in Postgres',
+  async () => {
+    await withPostgres((url) =>
+      checkPayoutGatedCheckout(() => openPostgres(url, 'development')),
+    );
+  },
+);
 
 it.skipIf(!postgresTestUrl)(
   'recovers one purchase across two Postgres-backed HTTP instances and preserves feedback bytes across an origin change',

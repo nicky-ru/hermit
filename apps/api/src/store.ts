@@ -40,6 +40,22 @@ export interface PaymentRecord {
   readonly durableCommit?: boolean;
   readonly call?: CallSnapshot;
   readonly update?: { call: CallSnapshot; market: string };
+  readonly execution?: CheckoutExecution;
+}
+
+export interface CheckoutExecution {
+  readonly checkedAt?: string;
+  readonly payout?: {
+    readonly matchId: Hex;
+    readonly drainTx: Hex;
+    readonly finalizationTx: Hex;
+    readonly finalizationBlock: string;
+    readonly receipt: TxRecord;
+  };
+  readonly commitment?: TxRecord;
+  readonly callback?: TxRecord;
+  readonly rebalance?: TxRecord;
+  readonly rebalanceExpired?: boolean;
 }
 
 export interface CheckoutIntent {
@@ -316,7 +332,8 @@ export function openStore(path: string) {
     pendingCommits() {
       return db
         .prepare(`SELECT data FROM payments WHERE json_extract(data, '$.commitState') = 'pending'
-        AND json_extract(data, '$.commitExpired') IS NULL ORDER BY rowid LIMIT 25`)
+        AND json_extract(data, '$.commitExpired') IS NULL
+        AND json_type(data, '$.execution') IS NULL ORDER BY rowid LIMIT 25`)
         .all()
         .map(json<PaymentRecord>);
     },
@@ -421,6 +438,32 @@ export function openStore(path: string) {
     },
     claimCommit(id: string, block: bigint) {
       return claimCommit.run(block.toString(), id).changes === 1;
+    },
+    executions(pending = false) {
+      return db
+        .prepare(`SELECT data FROM payments WHERE json_type(data, '$.execution') IS NOT NULL
+        AND (? = 0 OR (json_type(data, '$.execution.payout') IS NULL
+          OR (json_extract(data, '$.commitState') = 'pending' AND json_type(data, '$.commitExpired') IS NULL)
+          OR (json_type(data, '$.execution.commitment') IS NOT NULL
+            AND json_type(data, '$.execution.rebalance') IS NULL
+            AND json_type(data, '$.execution.rebalanceExpired') IS NULL)))
+        ORDER BY CASE WHEN ? = 1 THEN coalesce(json_extract(data, '$.execution.checkedAt'), '') END,
+          rowid DESC
+        LIMIT ?`)
+        .all(Number(pending), Number(pending), pending ? 1 : 100)
+        .map((row) => json<PaymentRecord>(row));
+    },
+    saveExecution(
+      id: string,
+      execution: CheckoutExecution,
+      txs: readonly TxRecord[] = [],
+    ) {
+      transaction(() => {
+        db.prepare(
+          "UPDATE payments SET data = json_set(data, '$.execution', json(?)) WHERE id = ?",
+        ).run(JSON.stringify(execution), id);
+        for (const tx of txs) insertTx(tx);
+      });
     },
     pruneExpiredAuthorizations(now: number) {
       clearExpired.run(now);

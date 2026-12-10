@@ -13,12 +13,17 @@ import type { Research } from './research.js';
 import { recoverSettlement } from './settlement.js';
 import type {
   CallSnapshot,
+  CheckoutExecution,
   CheckoutIntent,
   PaymentRecord,
   Store,
   TxRecord,
 } from './store.js';
-import { baseNetwork, type Payments } from './x402-facilitator.js';
+import {
+  baseNetwork,
+  type Payments,
+  unichainNetwork,
+} from './x402-facilitator.js';
 
 export const retryHeader = 'HERMIT-PAYMENT-RETRY';
 export const retryKeySchema = z
@@ -28,6 +33,10 @@ export const retryKeySchema = z
 export const hashSchema = z.custom<Hex>(
   (hash) => typeof hash === 'string' && /^0x[\da-f]{64}$/i.test(hash),
 );
+
+export const completedToolCalls = (call?: CallSnapshot) =>
+  call?.decision.toolTrace.filter((tool) => !tool.failed && tool.output != null)
+    .length ?? 0;
 
 const exactPayload = z.object({
   x402Version: z.literal(2),
@@ -76,6 +85,19 @@ export type Purchase =
   | { status: 'paid'; payment: PaymentRecord }
   | { status: 'pending'; settlement?: SettleResponse }
   | { status: 'rejected'; error: string };
+
+export interface UnichainExecution {
+  readonly vault: string;
+  payout(payment: PaymentRecord): Promise<CheckoutExecution['payout']>;
+  ready(): Promise<boolean>;
+  rebalance(execution: CheckoutExecution): Promise<
+    | {
+        callback: TxRecord;
+        rebalance: TxRecord;
+      }
+    | undefined
+  >;
+}
 
 const digest = (text: string) =>
   createHash('sha256').update(text).digest('hex');
@@ -130,11 +152,17 @@ export function createCheckout({
   payments,
   store,
   onConfirmed,
+  unichainExecution,
+  requireUnichainUpdate = false,
+  requireUnichainToolCall = false,
 }: {
   research: Service;
   payments: Payments;
   store: Store;
   onConfirmed?: (payment: PaymentRecord) => void | Promise<void>;
+  unichainExecution?: UnichainExecution;
+  requireUnichainUpdate?: boolean;
+  requireUnichainToolCall?: boolean;
 }) {
   const inFlight = new Map<
     string,
@@ -194,10 +222,13 @@ export function createCheckout({
   async function deliver(
     record: PaymentRecord,
     mayStartCommit: boolean,
+    executionWorker = false,
   ): Promise<Purchase> {
     if (record.commitExpired) return pendingCommit(record, 'expired');
     if (!record.update || record.commitState === 'recorded')
       return { status: 'paid', payment: record };
+    if (record.execution && (!executionWorker || !record.execution.payout))
+      return pendingCommit(record, 'pending');
     const { call, market } = record.update;
     try {
       let txs: readonly TxRecord[] | undefined;
@@ -225,18 +256,9 @@ export function createCheckout({
           txs = await research.execute({ call, market: asMarket(market) });
         }
       }
-      const commitTx = txs?.find((tx) => tx.kind === 'weightsCommitted')?.hash;
-      if (commitTx && txs) {
-        const payment: PaymentRecord = {
-          ...record,
-          commitState: 'recorded',
-          body: {
-            ...(record.body as object),
-            commitment: { status: 'committed', txHash: commitTx },
-          },
-        };
-        await store.recordCommit(payment, { ...call, commitTx }, txs);
-        return { status: 'paid', payment };
+      const commitment = txs?.find((tx) => tx.kind === 'weightsCommitted');
+      if (commitment && txs) {
+        return await recordCommitment(record, call, commitment, txs);
       }
     } catch {
       // A failed RPC read or uncertain write leaves the paid brief available for read-only recovery.
@@ -244,13 +266,35 @@ export function createCheckout({
     return pendingCommit(record, 'pending');
   }
 
-  async function isCommitExpired(call: CallSnapshot) {
+  async function recordCommitment(
+    record: PaymentRecord,
+    call: CallSnapshot,
+    commitment: TxRecord,
+    txs: readonly TxRecord[],
+  ): Promise<Purchase> {
+    const commitTx = commitment.hash;
+    const payment: PaymentRecord = {
+      ...record,
+      ...(record.execution
+        ? { execution: { ...record.execution, commitment } }
+        : {}),
+      commitState: 'recorded',
+      body: {
+        ...(record.body as object),
+        commitment: { status: 'committed', txHash: commitTx },
+      },
+    };
+    await store.recordCommit(payment, { ...call, commitTx }, txs);
+    return { status: 'paid', payment };
+  }
+
+  async function isCommitExpired(call: CallSnapshot, grace = 120n) {
     const deadline = research.commitDeadline?.(call);
     if (deadline === undefined) return false;
     const head = await payments
       .reader(baseNetwork)
       ?.getBlock({ blockTag: 'latest' });
-    return head !== undefined && head.timestamp > deadline + 120n;
+    return head !== undefined && head.timestamp >= deadline + grace;
   }
 
   function pendingCommit(
@@ -302,7 +346,14 @@ export function createCheckout({
   }
 
   async function saveConfirmed(payment: PaymentRecord, checkoutId?: string) {
-    const saved = await store.savePayment(payment, checkoutId);
+    const track =
+      unichainExecution &&
+      payment.settlement.network === unichainNetwork &&
+      unichainExecution.vault.toLowerCase() === payment.toAddress.toLowerCase();
+    const saved = await store.savePayment(
+      track ? { ...payment, execution: {} } : payment,
+      checkoutId,
+    );
     if (saved.written) {
       try {
         await onConfirmed?.(saved.payment);
@@ -371,16 +422,39 @@ export function createCheckout({
         error: verified.invalidReason ?? 'Payment verification failed',
       };
     }
-    const prepared = await prepare(
-      checkout,
-      intent.authorization?.id ?? intent.id,
-    );
+    const prepared =
+      intent.prepared ??
+      (await prepare(checkout, intent.authorization?.id ?? intent.id));
+    if (
+      requireUnichainUpdate &&
+      intent.id.startsWith('demo:') &&
+      terms.network === unichainNetwork &&
+      checkout.tier === 'brief'
+    ) {
+      const error = acceptanceError(prepared);
+      if (error || !prepared.update)
+        return reject(intent, error ?? 'Prepared weight update is missing');
+      if (await isCommitExpired(prepared.update.call, 0n))
+        return reject(intent, 'Prepared weights expired before settlement');
+    }
     const reader = payments.reader(terms.network);
     if (!reader) throw new ApiError(503, 'Payment network unavailable');
     const block = await reader.getBlock({ blockTag: 'latest' });
     const ready = { ...intent, prepared, scanFrom: block.number.toString() };
     await saveIntent(ready);
     return ready;
+  }
+
+  function acceptanceError(prepared: NonNullable<CheckoutIntent['prepared']>) {
+    const decision = prepared.update?.call.decision;
+    if (decision?.action !== 'UPDATE_WEIGHTS')
+      return 'Prepared research did not recommend a weights update';
+    if (
+      requireUnichainToolCall &&
+      completedToolCalls(prepared.update?.call) === 0
+    )
+      return 'Prepared research has no completed tool call';
+    return undefined;
   }
 
   async function advance(
@@ -406,7 +480,7 @@ export function createCheckout({
       return intent.scanFrom === undefined
         ? reject(intent, 'Payment authorization expired')
         : pending(intent.transaction, authorization);
-    if (!intent.prepared) {
+    if (!intent.prepared || intent.scanFrom === undefined) {
       const prepared = await prepareIntent(intent, checkout, payload, terms);
       if ('status' in prepared) return prepared;
       intent = prepared;
@@ -536,7 +610,91 @@ export function createCheckout({
     }
   }
 
+  async function maintainExecution(id: string, rail: UnichainExecution) {
+    const record = await store.payment(id);
+    if (!record?.execution) return pending();
+    let execution = {
+      ...record.execution,
+      checkedAt: new Date().toISOString(),
+    };
+    await store.saveExecution(id, execution);
+    if (!execution.payout) {
+      const payout = await rail.payout(record);
+      if (!payout) return pending();
+      execution = { ...execution, payout };
+      await store.saveExecution(id, execution, [payout.receipt]);
+    }
+    if (execution.commitment && !execution.rebalance) {
+      const verified = await rail.rebalance(execution);
+      if (verified) {
+        await store.saveExecution(id, { ...execution, ...verified }, [
+          verified.callback,
+          verified.rebalance,
+        ]);
+      } else if (record.update && (await isCommitExpired(record.update.call))) {
+        await store.saveExecution(id, { ...execution, rebalanceExpired: true });
+      }
+    } else if (record.update && record.commitState === 'pending') {
+      const expired = await isCommitExpired(record.update.call, 0n);
+      if (expired && record.commitAttemptBlock === undefined)
+        await store.expireCommit(id);
+      else if (record.commitAttemptBlock !== undefined || (await rail.ready()))
+        return deliver({ ...record, execution }, true, true);
+    }
+    return { status: 'paid', payment: { ...record, execution } } as const;
+  }
+
   return {
+    async prepareUnichainDemo(retryKey: string): Promise<Purchase> {
+      if (!requireUnichainUpdate || !unichainExecution)
+        throw new Error('Supervised checkout preparation is disabled');
+      const checkout: Checkout = { tier: 'brief', path: '/x402/brief' };
+      const retryDigest = digest(retryKey);
+      const id = `demo:${retryDigest}`;
+      const fingerprint = `${unichainNetwork}:${checkout.path}`;
+      return exclusive(id, async () => {
+        const existing = await store.checkout(id);
+        if (
+          existing &&
+          (existing.fingerprint !== fingerprint || existing.authorization)
+        )
+          throw new ApiError(
+            409,
+            'The supervised checkout is already in progress',
+          );
+        if (
+          existing?.prepared?.update &&
+          !acceptanceError(existing.prepared) &&
+          !(await isCommitExpired(existing.prepared.update.call, 0n))
+        )
+          return pending();
+        const prepared = await prepare(checkout, id);
+        const error = acceptanceError(prepared);
+        if (error) return { status: 'rejected', error };
+        if (!existing) {
+          await assertClaim();
+          await store.reserveCheckout({
+            id,
+            fingerprint,
+            retryDigest,
+            resource: checkout.path,
+            receivedAt: new Date().toISOString(),
+          });
+        }
+        const intent = await store.checkout(id);
+        if (
+          !intent ||
+          intent.fingerprint !== fingerprint ||
+          intent.retryDigest !== retryDigest
+        )
+          throw new ApiError(
+            409,
+            'Payment retry key is already bound to another checkout',
+          );
+        await saveIntent({ ...intent, prepared });
+        return pending();
+      });
+    },
     async external(
       checkout: Checkout,
       challenge: PaymentRequired,
@@ -643,6 +801,14 @@ export function createCheckout({
       }
       for (const payment of await store.pendingCommits())
         await deliver(payment, true);
+      if (unichainExecution) {
+        const rail = unichainExecution;
+        const [payment] = await store.executions(true);
+        if (payment)
+          await exclusive(`execution:${payment.id}`, () =>
+            maintainExecution(payment.id, rail),
+          );
+      }
     },
     demo(
       checkout: Checkout,

@@ -5,6 +5,7 @@ import {
   Output,
   stepCountIs,
   ToolLoopAgent,
+  type ToolLoopAgentOnStepFinishCallback,
   type ToolSet,
 } from 'ai';
 import { z } from 'zod';
@@ -115,6 +116,7 @@ export async function investigate(
   model: LanguageModel,
   evidence: EvidenceBundle,
   tools: ToolSet,
+  requiredTool?: string,
 ) {
   validateCitations(evidence.cards);
   const toolTrace: ToolTrace[] = [];
@@ -131,43 +133,28 @@ export async function investigate(
     cards: Object.fromEntries(citations),
   });
   const output = Output.object({ schema: decisionSchema });
-  const agent = new ToolLoopAgent({
-    model,
-    instructions,
-    tools: activeTools,
-    stopWhen: stepCountIs(6),
-    output,
-    maxRetries: 0,
-    onStepFinish(step) {
-      for (const call of step.toolCalls) {
-        const result = step.toolResults.find(
-          (item) => item.toolCallId === call.toolCallId,
-        );
-        const signals = citedSignals(result?.output, call.toolName);
-        for (const [index, card] of signals.entries()) {
-          citations.set(`${call.toolCallId}:${index}`, card);
-        }
-        toolTrace.push({
-          step: step.stepNumber + 1,
-          toolId: call.toolName,
-          input: call.input,
-          output: result?.output ?? null,
-          signals,
-          failed: !result,
-        });
+  const onStepFinish: ToolLoopAgentOnStepFinishCallback<ToolSet> = (step) => {
+    for (const call of step.toolCalls) {
+      const result = step.toolResults.find(
+        (item) => item.toolCallId === call.toolCallId,
+      );
+      const signals = citedSignals(result?.output, call.toolName);
+      for (const [index, card] of signals.entries()) {
+        citations.set(`${call.toolCallId}:${index}`, card);
       }
-    },
-  });
-
-  let decision: Decision;
-  try {
-    decision = (
-      await agent.generate({ prompt, abortSignal: AbortSignal.timeout(60_000) })
-    ).output;
-  } catch (error) {
-    if (!NoOutputGeneratedError.isInstance(error)) throw error;
+      toolTrace.push({
+        step: step.stepNumber + 1,
+        toolId: call.toolName,
+        input: call.input,
+        output: result?.output ?? null,
+        signals,
+        failed: !result,
+      });
+    }
+  };
+  const synthesize = async (): Promise<Decision> => {
     try {
-      decision = (
+      return (
         await generateText({
           model,
           system: instructions,
@@ -184,7 +171,46 @@ export async function investigate(
     } catch (fallbackError) {
       if (!NoOutputGeneratedError.isInstance(fallbackError))
         throw fallbackError;
-      decision = hold(evidence);
+      return hold(evidence);
+    }
+  };
+  const agentOptions = {
+    model,
+    instructions,
+    tools: activeTools,
+    maxRetries: 0,
+    onStepFinish,
+  };
+  let decision: Decision;
+  if (requiredTool) {
+    if (!Object.hasOwn(activeTools, requiredTool))
+      throw new Error('Required research tool is disabled');
+    const collector = new ToolLoopAgent({
+      ...agentOptions,
+      toolChoice: { type: 'tool', toolName: requiredTool },
+      stopWhen: stepCountIs(1),
+    });
+    await collector.generate({
+      prompt: `${prompt}\nUse the evidence tool for a ticker in this basket whose evidence is relevant to the allocation decision.`,
+      abortSignal: AbortSignal.timeout(25_000),
+    });
+    decision = await synthesize();
+  } else {
+    const agent = new ToolLoopAgent({
+      ...agentOptions,
+      stopWhen: stepCountIs(6),
+      output,
+    });
+    try {
+      decision = (
+        await agent.generate({
+          prompt,
+          abortSignal: AbortSignal.timeout(60_000),
+        })
+      ).output;
+    } catch (error) {
+      if (!NoOutputGeneratedError.isInstance(error)) throw error;
+      decision = await synthesize();
     }
   }
 
