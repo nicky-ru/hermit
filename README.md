@@ -1,6 +1,6 @@
 # Hermit
 
-> An autonomous, skin-in-the-game tokenized-stock market-structure analyst on Base that investigates live Base Mainnet B20 dislocations via a bounded `ToolLoopAgent`, sells cited intelligence across chains via x402 (`$0.05` signal / `$0.25` basket brief), sweeps Unichain profits into Base via unmodified Tidepool (~5s, zero keepers), and deterministically executes two-way tokenized-stock rebalancing via a swappable automation layer (flagship: Reactive Network).
+> An autonomous, skin-in-the-game tokenized-stock market-structure analyst on Base that investigates live Base Mainnet B20 dislocations via a bounded `ToolLoopAgent`, sells cited intelligence across chains via x402 (`$0.05` signal / `$0.25` basket brief), offers Unichain settlement via unmodified Tidepool and direct settlement on Base Sepolia, and deterministically executes two-way tokenized-stock rebalancing via a swappable automation layer (flagship: Reactive Network).
 
 ---
 
@@ -23,7 +23,7 @@
         v                                          v
 [Base Sepolia Core — Trigger/Rail Agnostic]   [Swappable Inbound Cash Rails]
   HermitTreasury (hard risk constitution,      - Unichain x402 -> Unmodified Tidepool
-  commitWeights, canRebalance, rebalance)        (SweepAutomator ~5s -> HermitTreasury)
+  commitWeights, canRebalance, rebalance)        (SweepAutomator -> HermitTreasury)
         |                                      - Base x402 -> Direct to HermitTreasury
         | <-- [Swappable Automation Triggers]
         |     - Flagship: ReactiveTriggerAdapter + Lasna InvestAutomator
@@ -125,6 +125,7 @@ pnpm --filter @hermit/contracts exec tsx scripts/onboard-tidepool.ts --dry-run
 - [docs/QUALITY.md](docs/QUALITY.md) — Engineering quality gates, CI layout, and Hackathon Mode
 - [docs/DESIGN.md](docs/DESIGN.md) — **H1: Shell & Coral Desk** UI contract
 - [docs/FORK_GUIDE.md](docs/FORK_GUIDE.md) — Guide to swapping venues, triggers, Tidepool config, `StrategySpec`, and LLMs
+- [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — Observed gaps in Tidepool settlement and live proof
 
 ---
 
