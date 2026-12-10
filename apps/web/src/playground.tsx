@@ -407,7 +407,7 @@ function Pipeline({
       </li>
       <li>
         <div>
-          <strong>Reactive rebalance</strong>
+          <strong>Treasury rebalance</strong>
           <StatusPill tone={rebalance ? 'pos' : receipt ? 'warn' : 'neutral'}>
             {rebalance ? 'Epoch executed' : 'No execution observed'}
           </StatusPill>
@@ -419,7 +419,9 @@ function Pipeline({
         )}
         {rebalance && (
           <span className="pipeline-link">
-            Base execution <TxLink tx={rebalance} />
+            Base execution for epoch{' '}
+            <span className="mono">{rebalance.epoch}</span>{' '}
+            <TxLink tx={rebalance} />
             {Number(rebalance.swapsCount) > 0 && <> · Holdings updated</>}
           </span>
         )}

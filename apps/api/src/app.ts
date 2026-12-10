@@ -325,6 +325,13 @@ export async function createApp(deps: {
     ]);
     res.set('Cache-Control', 'no-store').json({
       ...proof,
+      calls: proof.calls.map((call) => ({
+        id: call.id,
+        observedAt: call.observedAt,
+        thesisHash: call.thesisHash,
+        commitTx: call.commitTx,
+        decision: { action: call.decision.action },
+      })),
       identity: {
         ...agentRegistration(publicUrl, agentId),
         reputationRegistry: ERC8004_REPUTATION,

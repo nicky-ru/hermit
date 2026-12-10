@@ -451,6 +451,7 @@ it('challenges on both rails, validates retry ownership, and hosts confirmed pay
     expect(await purchasedBrief.json()).toMatchObject({
       result: {
         thesisHash,
+        invalidation: 'Review when the spread closes.',
         commitment: { status: 'committed', txHash: commitHash },
       },
     });
@@ -460,8 +461,17 @@ it('challenges on both rails, validates retry ownership, and hosts confirmed pay
       new Date(3_600_000).toISOString(),
     );
     const proof = await fetch(`${origin}/api/proof`);
-    expect(await proof.json()).toMatchObject({
-      calls: [expect.objectContaining({ thesisHash, commitTx: commitHash })],
+    const proofBody = await proof.json();
+    expect(proofBody.calls).toEqual([
+      {
+        id: expect.any(String),
+        observedAt: new Date(0).toISOString(),
+        thesisHash,
+        commitTx: commitHash,
+        decision: { action: 'UPDATE_WEIGHTS' },
+      },
+    ]);
+    expect(proofBody).toMatchObject({
       grades: [
         expect.objectContaining({
           horizonHours: 1,
