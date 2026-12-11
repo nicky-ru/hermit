@@ -38,8 +38,14 @@
   text-decoration: underline;
 }
 .landing-scope {
+  display: grid;
+  gap: 5px;
+  max-width: 59ch;
   font-size: 12px;
   margin-top: 14px;
+}
+.landing-scope strong {
+  color: var(--ink-primary);
 }
 .landing-sample {
   overflow: hidden;

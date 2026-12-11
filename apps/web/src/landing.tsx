@@ -32,9 +32,14 @@ export function Landing() {
             Agent quickstart
           </Button>
         </nav>
-        <p className="landing-scope muted">
-          Live Base market data · Testnet payments and execution
-        </p>
+        <div className="landing-scope muted">
+          <p>
+            <strong>Skin in the game on testnet.</strong> Hermit can act on its
+            own research by rebalancing its treasury when risk rules allow.
+            Follow the on-chain receipts and track record in the Research Desk.
+          </p>
+          <p>Live Base market data · Testnet USDC payments</p>
+        </div>
       </div>
       {sample && (
         <Panel accent className="landing-sample">
