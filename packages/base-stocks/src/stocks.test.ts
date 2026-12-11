@@ -99,7 +99,7 @@ it('collectors cite NAV, multiplier, liquidity, and token-vs-token spread', asyn
   ]);
 });
 
-it('exposes all four tools and degrades the optional news source', async () => {
+it('omits optional news and reuses a quote at the same block', async () => {
   const trackRecord = vi.fn(() => []);
   const quoteBuy = vi.fn(async () => 7);
   const tools = createStockTools({
@@ -118,9 +118,9 @@ it('exposes all four tools and degrades the optional news source', async () => {
   expect(
     await tools.checkCorporateActions.execute?.(args, options),
   ).toMatchObject({ corporateActions: null });
-  expect(await tools.searchCatalystNews.execute?.(args, options)).toMatchObject(
-    { headlines: [] },
-  );
+  expect(tools.searchCatalystNews).toBeUndefined();
+  await tools.inspectPoolDepth.execute?.(args, options);
+  expect(quoteBuy).toHaveBeenCalledTimes(1);
   expect(await tools.queryTrackRecord.execute?.(args, options)).toMatchObject({
     signals: [expect.objectContaining({ metric: 'graded_samples', value: 0 })],
   });

@@ -3,6 +3,7 @@ import { MockLanguageModelV3 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { investigate } from './agent.js';
+import { shadowTarget } from './allocation.js';
 import { validateCitations } from './citations.js';
 import type { SignalCard } from './collector.js';
 import { buildEvidence } from './gate.js';
@@ -10,7 +11,7 @@ import { gradeOutcome, toolScoreboard } from './grader.js';
 import { createModel } from './model-provider.js';
 import { strategySpecSchema } from './strategy-spec.js';
 
-const band = { entryBps: 50, exitBps: 20, maxBps: 250 };
+const band = { entryBps: 50, exitBps: 25, maxBps: 250 };
 const spec = strategySpecSchema.parse({
   name: 'Test basket',
   basket: ['TEST'],
@@ -84,6 +85,20 @@ function decisionModel(decision: unknown) {
   });
 }
 
+function sample(minutes: number, spread: number, navMinutes = minutes) {
+  const at = (offset: number) =>
+    new Date(Date.parse(observedAt) + offset * 60_000).toISOString();
+  return {
+    observedAt: at(minutes),
+    isMarketOpen: true,
+    cards: cards.map((card) =>
+      card.metric === 'dislocation_bps'
+        ? { ...card, value: spread, observedAt: at(minutes) }
+        : { ...card, observedAt: at(navMinutes) },
+    ),
+  };
+}
+
 describe('deterministic gate', () => {
   it('checks stale NAV, circuit breakers, and off-hours before permitting writes', () => {
     expect(open).toMatchObject({
@@ -100,7 +115,7 @@ describe('deterministic gate', () => {
         observedAt: new Date(2 * 86_400_000).toISOString(),
         isMarketOpen: true,
       }).blockers,
-    ).toEqual(['TEST: stale or missing NAV']);
+    ).toEqual(['TEST: stale or missing NAV', 'TEST: stale or missing spot']);
     expect(
       buildEvidence({
         spec,
@@ -111,6 +126,42 @@ describe('deterministic gate', () => {
         isMarketOpen: true,
       }).canUpdate,
     ).toBe(false);
+  });
+
+  it.each([
+    [-51, 'OVERWEIGHT'],
+    [-50, 'OVERWEIGHT'],
+    [-49, 'NEUTRAL'],
+    [24, 'NEUTRAL'],
+    [25, 'AVOID'],
+    [26, 'AVOID'],
+  ])('classifies market-open spread %i bps as %s', (bps, stance) => {
+    const evidence = buildEvidence({ spec, ...sample(0, bps) });
+    expect(evidence.assessments[0]).toMatchObject({
+      stance,
+      spreadBps: bps,
+      band,
+    });
+  });
+
+  it('requires consecutive, distinct observations and updated NAV to claim persistence', () => {
+    const current = sample(20, 38);
+    const first = sample(10, 30);
+    const second = sample(15, 27);
+    const compare = (history: ReturnType<typeof sample>[]) =>
+      buildEvidence({ spec, ...current, history }).assessments[0];
+    expect(compare([])).toMatchObject({ comparison: 'point_in_time' });
+    expect(compare([first, first])).toMatchObject({
+      comparison: 'point_in_time',
+    });
+    expect(compare([first, second, sample(17, 24)])).toMatchObject({
+      comparison: 'point_in_time',
+    });
+    expect(compare([first, second])).toMatchObject({
+      comparison: 'persistent',
+      persistentSince: first.observedAt,
+      evidenceIds: expect.arrayContaining(['h0:1', 'h1:1']),
+    });
   });
 
   it('rejects invalid URLs and non-finite numeric claims', () => {
@@ -186,13 +237,19 @@ describe('ToolLoopAgent execution', () => {
   it('preserves a cited structured decision and vetoes an over-cap or uncited result', async () => {
     expect(
       await investigate(decisionModel(goodDecision), open, {}),
-    ).toMatchObject(goodDecision);
+    ).toMatchObject({
+      action: 'UPDATE_WEIGHTS',
+      allocationChange: 'proposed',
+      allocations: [
+        {
+          weightBps: 2000,
+          stance: 'OVERWEIGHT',
+          rationale: expect.stringContaining('−50 bps'),
+        },
+      ],
+    });
     const item = goodDecision.allocations[0];
-    for (const changes of [
-      { weightBps: 5001 },
-      { rationale: 'Discount of 75 bps' },
-      { evidenceIds: ['fake'] },
-    ]) {
+    for (const changes of [{ weightBps: 5001 }, { evidenceIds: ['fake'] }]) {
       const decision = {
         ...goodDecision,
         allocations: [{ ...item, ...changes }],
@@ -201,6 +258,41 @@ describe('ToolLoopAgent execution', () => {
         (await investigate(decisionModel(decision), open, {})).action,
       ).toBe('HOLD');
     }
+  });
+
+  it('publishes a gate-sourced HOLD and suppresses unsupported persistence and zero targets', async () => {
+    const evidence = buildEvidence({ spec, ...sample(20, 38, 0) });
+    const result = await investigate(
+      decisionModel({
+        ...goodDecision,
+        action: 'HOLD',
+        allocations: [
+          {
+            ...goodDecision.allocations[0],
+            stance: 'OVERWEIGHT',
+            weightBps: 0,
+            rationale: 'Persistent premium.',
+          },
+        ],
+      }),
+      evidence,
+      {},
+    );
+    expect(result).toMatchObject({
+      action: 'HOLD',
+      allocations: [],
+      allocationChange: 'none',
+      assessments: [
+        {
+          stance: 'AVOID',
+          comparison: 'point_in_time',
+          spotMinusNavMs: 1_200_000,
+          evidenceIds: ['e1', 'e0'],
+          rationale: expect.stringContaining('+25 bps'),
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toMatch(/persistent premium/i);
   });
 
   it('blocks commits when the market is closed', async () => {
@@ -213,7 +305,9 @@ describe('ToolLoopAgent execution', () => {
     const result = await investigate(decisionModel(goodDecision), evidence, {});
     expect(result).toMatchObject({
       action: 'PAUSE_OFF_HOURS',
-      allocations: [{ weightBps: 0 }],
+      allocations: [],
+      allocationChange: 'none',
+      assessments: [{ stance: 'OVERWEIGHT' }],
     });
   });
 
@@ -305,4 +399,12 @@ it('routes each provider with explicitly supplied credentials', () => {
     );
     expect(() => createModel(provider, 'test-model', '')).toThrow();
   }
+});
+
+it('computes shadow targets without issuing a liquidation when no entry qualifies', () => {
+  const bundle = buildEvidence({ spec, ...sample(0, 36) });
+  expect(shadowTarget(bundle, { TEST: 2500 })).toBeUndefined();
+  const entry = buildEvidence({ spec, ...sample(0, -51) });
+  expect(shadowTarget(entry, { TEST: 2500 })).toEqual({ TEST: 5000 });
+  expect(shadowTarget(entry, { TEST: 5000 })).toBeUndefined();
 });

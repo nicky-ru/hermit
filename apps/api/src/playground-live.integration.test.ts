@@ -45,7 +45,7 @@ it.skipIf(process.env.HERMIT_LIVE_TEST !== '1')(
           action: expect.stringMatching(
             /^(UPDATE_WEIGHTS|HOLD|PAUSE_OFF_HOURS)$/,
           ),
-          toolTrace: expect.any(Array),
+          toolSummary: expect.any(Array),
         },
         proofOfPayment: { chainId: 1301, txHash: payment.transaction },
       });

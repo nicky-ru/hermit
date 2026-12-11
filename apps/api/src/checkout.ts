@@ -19,6 +19,7 @@ import type {
   Store,
   TxRecord,
 } from './store.js';
+import type { TradeDraftInput } from './trade-draft.js';
 import {
   baseNetwork,
   type Payments,
@@ -73,10 +74,16 @@ export type Service = Pick<
   Research,
   'signal' | 'brief' | 'execute' | 'proof' | 'reconcileCommit'
 > &
-  Partial<Pick<Research, 'commitDeadline'>>;
+  Partial<
+    Pick<
+      Research,
+      'commitDeadline' | 'mayStartCommit' | 'tradeDraft' | 'treasuryOutcome'
+    >
+  >;
 
 export interface Checkout {
-  readonly tier: 'signal' | 'brief';
+  readonly tier: 'signal' | 'brief' | 'trade';
+  readonly trade?: TradeDraftInput;
   readonly path: string;
   readonly ticker?: string;
 }
@@ -155,6 +162,7 @@ export function createCheckout({
   unichainExecution,
   requireUnichainUpdate = false,
   requireUnichainToolCall = false,
+  timing,
 }: {
   research: Service;
   payments: Payments;
@@ -163,6 +171,7 @@ export function createCheckout({
   unichainExecution?: UnichainExecution;
   requireUnichainUpdate?: boolean;
   requireUnichainToolCall?: boolean;
+  timing?: (event: Record<string, unknown>) => void;
 }) {
   const inFlight = new Map<
     string,
@@ -193,6 +202,11 @@ export function createCheckout({
     id: string,
   ): Promise<NonNullable<CheckoutIntent['prepared']>> {
     try {
+      if (checkout.trade && research.tradeDraft)
+        return {
+          body: await research.tradeDraft(checkout.trade),
+          commitState: 'none',
+        };
       if (checkout.ticker)
         return {
           body: await research.signal(checkout.ticker),
@@ -219,6 +233,18 @@ export function createCheckout({
     }
   }
 
+  async function claimFirstCommit(record: PaymentRecord) {
+    const base = payments.reader(baseNetwork);
+    if (!base) throw new Error('Base reader is unavailable');
+    const block = await base.getBlockNumber({ cacheTime: 0 });
+    if (!(await store.claimCommit(record.id, block))) return undefined;
+    return {
+      ...record,
+      durableCommit: true,
+      commitAttemptBlock: block.toString(),
+    };
+  }
+
   async function deliver(
     record: PaymentRecord,
     mayStartCommit: boolean,
@@ -241,18 +267,21 @@ export function createCheckout({
           await store.expireCommit(record.id);
           return pendingCommit(record, 'expired');
         }
-        if (!txs && mayStartCommit && record.durableCommit)
+        if (
+          !txs &&
+          mayStartCommit &&
+          record.durableCommit &&
+          research.mayStartCommit?.(call) !== false
+        )
           txs = await research.execute({ call, market: asMarket(market) });
       } else if (mayStartCommit) {
-        const base = payments.reader(baseNetwork);
-        if (!base) throw new Error('Base reader is unavailable');
-        const block = await base.getBlockNumber({ cacheTime: 0 });
-        if (await store.claimCommit(record.id, block)) {
-          record = {
-            ...record,
-            durableCommit: true,
-            commitAttemptBlock: block.toString(),
-          };
+        if (research.mayStartCommit?.(call) === false) {
+          await store.expireCommit(record.id);
+          return pendingCommit(record, 'expired');
+        }
+        const claimed = await claimFirstCommit(record);
+        if (claimed) {
+          record = claimed;
           txs = await research.execute({ call, market: asMarket(market) });
         }
       }
@@ -388,12 +417,19 @@ export function createCheckout({
       return pending(transaction, authorization);
     const reader = payments.reader(authorization.terms.network);
     if (!reader) return pending(transaction, authorization);
+    const started = performance.now();
     const outcome = await recoverSettlement(
       reader,
       authorization,
       scanFrom,
       transaction,
     );
+    timing?.({
+      stage: 'settlement_confirmation_read',
+      id: authorization.id,
+      status: outcome.status,
+      elapsedMs: performance.now() - started,
+    });
     switch (outcome.status) {
       case 'confirmed':
         return settleConfirmed(intent, outcome.hash);
@@ -422,6 +458,11 @@ export function createCheckout({
         error: verified.invalidReason ?? 'Payment verification failed',
       };
     }
+    if (intent.prepared)
+      timing?.({
+        stage: 'prepared_research_reused',
+        id: intent.authorization?.id,
+      });
     const prepared =
       intent.prepared ??
       (await prepare(checkout, intent.authorization?.id ?? intent.id));
@@ -434,7 +475,10 @@ export function createCheckout({
       const error = acceptanceError(prepared);
       if (error || !prepared.update)
         return reject(intent, error ?? 'Prepared weight update is missing');
-      if (await isCommitExpired(prepared.update.call, 0n))
+      if (
+        research.mayStartCommit?.(prepared.update.call) === false ||
+        (await isCommitExpired(prepared.update.call, 0n))
+      )
         return reject(intent, 'Prepared weights expired before settlement');
     }
     const reader = payments.reader(terms.network);
@@ -472,6 +516,7 @@ export function createCheckout({
     if (intent.failure) return { status: 'rejected', error: intent.failure };
 
     if (intent.scanFrom !== undefined) {
+      timing?.({ stage: 'settlement_resumed', id: authorization.id });
       const recovery = await reconcile(intent);
       if (recovery !== 'unused') return recovery;
     }
@@ -488,10 +533,16 @@ export function createCheckout({
 
     // The verified authorization and prepared result are durable before this call can broadcast.
     await assertClaim();
+    const started = performance.now();
     const settlement = await (payments.settle
       ? payments.settle(payload, terms, authorization.id)
       : payments.server.settlePayment(payload, terms)
     ).catch(() => null);
+    timing?.({
+      stage: 'settlement_facilitator',
+      id: authorization.id,
+      elapsedMs: performance.now() - started,
+    });
     const hash = hashSchema.safeParse(settlement?.transaction);
     if (hash.success) {
       intent = { ...intent, transaction: hash.data };

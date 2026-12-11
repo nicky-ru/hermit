@@ -9,7 +9,15 @@ import {
   time,
   unavailable,
 } from './format.js';
-import type { Action, Citation, Hex, Stance, Trace, Tx } from './model.js';
+import type {
+  Action,
+  Citation,
+  Hex,
+  ResearchSummary,
+  Stance,
+  ToolSummary,
+  Tx,
+} from './model.js';
 import { Button, DataTable, StatusPill } from './ui/index.js';
 
 export function HashLink({
@@ -151,36 +159,36 @@ export function CitationTable({
   );
 }
 
-export function TraceList({ trace }: { trace: readonly Trace[] }) {
-  if (!trace.length)
-    return <p className="empty">No investigation steps recorded.</p>;
+export function ToolSummaryTable({
+  rows = [],
+}: {
+  rows?: readonly ToolSummary[] | undefined;
+}) {
   return (
-    <ol className="trace-list">
-      {trace.map((step) => (
-        <li key={`${step.step}-${step.toolId}-${auditJson(step.input)}`}>
-          <details>
-            <summary>
-              <span className="mono trace-step">
-                {String(step.step).padStart(2, '0')}
-              </span>
-              <span className="trace-name">{step.toolId}</span>
-              <StatusPill tone={step.failed ? 'neg' : 'neutral'}>
-                {step.failed ? 'Failed' : 'Observed'}
-              </StatusPill>
-            </summary>
-            <div className="trace-expanded">
-              {step.signals.length > 0 && (
-                <CitationTable citations={step.signals} />
-              )}
-              <span className="field-label">Tool input</span>
-              <pre>{auditJson(step.input)}</pre>
-              <span className="field-label">Tool output</span>
-              <pre>{auditJson(step.output)}</pre>
-            </div>
-          </details>
-        </li>
-      ))}
-    </ol>
+    <DataTable
+      label="Investigation summary"
+      columns={[
+        { label: 'Evidence' },
+        { label: 'Status' },
+        { label: 'Calls', numeric: true },
+        { label: 'Observations', numeric: true },
+      ]}
+      rows={rows.map((row) => ({
+        key: row.category,
+        cells: [
+          row.category.replaceAll('_', ' '),
+          <StatusPill
+            key="status"
+            tone={row.status === 'completed' ? 'neutral' : 'warn'}
+          >
+            {row.status}
+          </StatusPill>,
+          row.calls,
+          row.observations,
+        ],
+      }))}
+      empty="No investigation steps recorded."
+    />
   );
 }
 
@@ -208,3 +216,41 @@ export function ObservedAt({ at }: { at: string }) {
 
 export const weight = (value: number | undefined) =>
   percent(value === undefined ? undefined : value / 10_000);
+
+export function ResearchHistory({
+  entries,
+}: {
+  entries: readonly ResearchSummary[];
+}) {
+  return (
+    <DataTable
+      label="Independent market outcomes (30 days)"
+      columns={[
+        { label: 'Ticker' },
+        { label: 'Typical spread', numeric: true },
+        { label: 'Overweight / Avoid', numeric: true },
+        { label: '1h / 4h / 24h samples', numeric: true },
+        { label: 'Mean time to neutral', numeric: true },
+        { label: 'Missing buckets', numeric: true },
+      ]}
+      rows={entries.map(({ ticker, summary }) => ({
+        key: ticker,
+        cells: [
+          <a href="/api/proof" key="source">
+            {ticker} ↗
+          </a>,
+          summary.typicalSpreadBps === null
+            ? unavailable
+            : bps(summary.typicalSpreadBps),
+          `${summary.thresholds.overweight} / ${summary.thresholds.avoid} of ${summary.usableObservations}`,
+          summary.horizons.map(({ samples }) => samples).join(' / '),
+          summary.closures.meanMs === null
+            ? unavailable
+            : `${Math.round(summary.closures.meanMs / 60_000)} min`,
+          summary.gaps,
+        ],
+      }))}
+      empty="No graded history yet"
+    />
+  );
+}

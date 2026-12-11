@@ -8,6 +8,7 @@
   "maxAssetWeightBps": 5000,
   "minCashReserveBps": 1000,
   "staleNavMinutes": 1440,
+  "staleSpotMinutes": 3,
   "targetTtlMinutes": 90,
   "allowOffHoursRebalance": false,
   "enabledCollectors": ["nav", "aerodrome", "dislocation"],

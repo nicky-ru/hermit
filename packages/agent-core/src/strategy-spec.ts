@@ -23,6 +23,7 @@ export const strategySpecSchema = z.object({
   maxAssetWeightBps: bps.positive(),
   minCashReserveBps: bps,
   staleNavMinutes: ttlMinutes,
+  staleSpotMinutes: ttlMinutes.optional(),
   targetTtlMinutes: ttlMinutes,
   allowOffHoursRebalance: z.boolean(),
   enabledCollectors: names,

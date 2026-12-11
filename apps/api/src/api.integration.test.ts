@@ -67,7 +67,9 @@ const checkoutHeaders = (key: string) => ({
   'HERMIT-PAYMENT-RETRY': key,
 });
 
-async function fixture() {
+async function fixture(
+  options: Pick<Service, 'tradeDraft' | 'mayStartCommit'> = {},
+) {
   let settlements = 0;
   let settleMode: 'success' | 'pending' | 'unknown' | 'dropped' = 'success';
   const sent = new Map<Hex, Hex>();
@@ -189,6 +191,9 @@ async function fixture() {
     spread: undefined,
     multiplier: undefined,
     isStaleNav: false,
+    assessment: undefined,
+    validUntil: null,
+    spotBlockNumber: undefined,
     stance: 'NEUTRAL' as const,
     blockers: [],
     citations: [],
@@ -227,6 +232,33 @@ async function fixture() {
     return {
       body: {
         ...call.decision,
+        allocations: call.decision.allocations,
+        toolSummary: [],
+        headlines: [],
+        actionReason: {
+          code: 'allocation_proposed' as const,
+          message: 'Fixture allocation.',
+          blockers: [],
+        },
+        treasuryAtDecision: {
+          status: 'unavailable' as const,
+          chainId: 84532 as const,
+        },
+        allocationChange: 'proposed' as const,
+        assessments: [],
+        coverage: {
+          news: 'not_configured' as const,
+          gradedSamples: 0,
+          independentGradedSamples: 0,
+        },
+        researchHistory: [],
+        marketContext: [],
+        issuerMechanics: {
+          policy: 'Synthetic test',
+          settlementTime: null,
+          sourceUrl: 'https://example.com',
+        },
+        validUntil: null,
         observedAt: market.observedAt,
         isMarketOpen: true,
         blockers: [],
@@ -278,6 +310,7 @@ async function fixture() {
       store,
       ...(onConfirmed ? { onConfirmed } : {}),
       research: {
+        ...options,
         signal,
         brief,
         execute,
@@ -286,9 +319,10 @@ async function fixture() {
           strip: [],
           treasury: null,
           calls: await store.calls(),
-          toolTrace: [],
+          toolTrace: (await store.latestCall())?.decision.toolTrace ?? [],
           transactionHistory: await store.history(),
           grades: await store.gradesWithCalls(),
+          researchHistory: [],
           activity: {
             paidRequests: (await store.activity()).paidRequests,
             observedSweepUsdc: '0',
@@ -794,6 +828,225 @@ it('resubmits the same unused authorization after an unknown broadcast outcome',
   }
 });
 
+it('sells and replays a HOLD without starting a treasury commitment', async () => {
+  const live = await fixture();
+  const prepare = live.brief.getMockImplementation();
+  if (!prepare) throw new Error('Missing fixture research');
+  live.brief.mockImplementationOnce(async (id) => {
+    const { body, call } = await prepare(id);
+    const decision = {
+      ...call.decision,
+      action: 'HOLD' as const,
+      allocationChange: 'none' as const,
+      allocations: [],
+    };
+    return {
+      body: { ...body, ...decision, assessments: [] },
+      call: { ...call, decision },
+      commit: undefined,
+    };
+  });
+  const { origin, close } = await live.listen(openStore(':memory:'));
+  try {
+    const key = '82'.repeat(32);
+    const paid = await buyBrief(origin, key);
+    expect(paid.status).toBe(200);
+    const original = await paid.json();
+    expect(original.result).toMatchObject({
+      action: 'HOLD',
+      allocationChange: 'none',
+      allocations: [],
+    });
+    expect(await (await buyBrief(origin, key)).json()).toEqual(original);
+    expect(live.brief).toHaveBeenCalledOnce();
+    expect(live.execute).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it('serves public treasury outcomes and redacts private trace payloads', async () => {
+  const live = await fixture();
+  const original = live.brief.getMockImplementation();
+  if (!original) throw new Error('Missing fixture research');
+  live.brief.mockImplementationOnce(async (id) => {
+    const { body, call } = await original(id);
+    const decision = {
+      ...call.decision,
+      action: 'HOLD' as const,
+      toolTrace: [
+        {
+          step: 1,
+          toolId: 'inspectPoolDepth',
+          signals: [],
+          failed: false,
+          input: { hidden: 'private-argument' },
+          output: { hidden: 'private-output' },
+        },
+      ],
+    };
+    return {
+      body: { ...body, action: decision.action },
+      call: { ...call, decision },
+      commit: undefined,
+    };
+  });
+  const { origin, close } = await live.listen(openStore(':memory:'));
+  try {
+    const key = '16'.repeat(32);
+    const paid = await buyBrief(origin, key);
+    const original = await paid.json();
+    const outcome = await fetch(
+      `${origin}/api/treasury/outcomes/${live.thesisHash}`,
+    );
+    expect(outcome.status).toBe(200);
+    expect(await outcome.json()).toMatchObject({
+      status: 'no_change',
+      action: 'HOLD',
+      fills: [],
+      sampleCount: 0,
+    });
+    const raw = await (await fetch(`${origin}/api/proof`)).text();
+    expect(raw).not.toMatch(/toolTrace|private-argument|private-output/);
+    expect(JSON.parse(raw).toolSummary).toEqual([
+      { category: 'liquidity', calls: 1, observations: 0, status: 'completed' },
+    ]);
+    expect(await (await buyBrief(origin, key)).json()).toEqual(original);
+    expect(live.brief).toHaveBeenCalledOnce();
+    expect(live.execute).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it('releases raw history only after collection and source observations cross the cutoff', async () => {
+  const live = await fixture();
+  const store = openStore(':memory:');
+  const ago = (hours: number) =>
+    new Date(Date.now() - hours * 3_600_000).toISOString();
+  const [eligible, recentlyCollected, recent] = [ago(28), ago(26), ago(23)];
+  const observation = (observedAt: string, collectedAt?: string) => ({
+    ticker: 'TEST',
+    observedAt,
+    ...(collectedAt ? { collectedAt } : {}),
+    isMarketOpen: true,
+    bucket: Math.floor(Date.parse(observedAt) / 300_000),
+    spotBlockNumber: '1',
+    stance: 'NEUTRAL' as const,
+    cards: [],
+    mark: null,
+  });
+  await store.observe(
+    [
+      observation(eligible),
+      observation(recentlyCollected, recent),
+      observation(recent),
+    ],
+    ago(29),
+  );
+  const { origin, close } = await live.listen(store);
+  try {
+    const first = await (
+      await fetch(
+        `${origin}/api/research/history/TEST?from=${encodeURIComponent(ago(29))}&limit=1`,
+      )
+    ).json();
+    expect(
+      first.samples.map(({ observedAt }: { observedAt: string }) => observedAt),
+    ).toEqual([eligible]);
+    expect(first.nextFrom).toBeNull();
+  } finally {
+    await close();
+  }
+});
+
+it('leaves the paid brief available when evidence expires before commitment', async () => {
+  const live = await fixture({ mayStartCommit: () => false });
+  const { origin, close } = await live.listen(openStore(':memory:'));
+  try {
+    const key = '83'.repeat(32);
+    const response = await buyBrief(origin, key);
+    expect(response.status).toBe(200);
+    const original = await response.json();
+    expect(original.result).toMatchObject({
+      commitment: { status: 'expired' },
+    });
+    expect(await (await buyBrief(origin, key)).json()).toEqual(original);
+    expect(live.execute).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it('binds a paid trade draft to its normalized body and returns the original result on retry', async () => {
+  const tradeDraft = vi.fn<NonNullable<Service['tradeDraft']>>(
+    async (order) => ({
+      status: 'no_trade',
+      ticker: order.ticker,
+      side: order.side,
+      chainId: 8453,
+      blockNumber: '100',
+      horizonHours: order.horizonHours,
+      history: null,
+      reason: 'Synthetic liquidity limit',
+    }),
+  );
+  const live = await fixture({ tradeDraft });
+  const { origin, close } = await live.listen(openStore(':memory:'));
+  try {
+    const url = `${origin}/x402/trade-draft`;
+    const order = {
+      ticker: 'TEST',
+      side: 'buy',
+      wallet: recipient,
+      budgetUsdc: '100000000',
+      position: '0',
+      positionCap: '10000000000',
+      maxSlippageBps: 50,
+      maxPriceImpactBps: 30,
+      horizonHours: 4,
+    };
+    const post = (body: typeof order, headers: Record<string, string> = {}) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      });
+    const unsigned = await post(order);
+    expect(unsigned.status).toBe(402);
+    const challenge = decodePaymentRequiredHeader(
+      unsigned.headers.get('PAYMENT-REQUIRED') ?? '',
+    );
+    expect(new URL(challenge.resource.url).searchParams.get('request')).toMatch(
+      /^[a-f0-9]{64}$/,
+    );
+    const signature = encodePaymentSignatureHeader(
+      await live.client.createPaymentPayload(challenge),
+    );
+    const headers = {
+      'PAYMENT-SIGNATURE': signature,
+      'HERMIT-PAYMENT-RETRY': '86'.repeat(32),
+    };
+    const paid = await post(order, headers);
+    expect(paid.status, await paid.clone().text()).toBe(200);
+    const original = await paid.json();
+    expect(original.result).toMatchObject({
+      status: 'no_trade',
+      horizonHours: 4,
+    });
+    expect(
+      await (await post({ ...order, ticker: 'test' }, headers)).json(),
+    ).toEqual(original);
+    expect(
+      (await post({ ...order, budgetUsdc: '200000000' }, headers)).status,
+    ).toBe(402);
+    expect(tradeDraft).toHaveBeenCalledOnce();
+    expect(live.execute).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
 it('serves the paid brief during an uncertain commitment and only reconciles on retry', async () => {
   const live = await fixture();
   live.execute.mockRejectedValueOnce(new Error('Commitment receipt timed out'));
@@ -1043,11 +1296,17 @@ async function withPostgres(run: (url: string) => Promise<void>) {
     url.searchParams.set('options', `-c search_path=${schema}`);
     const setup = connectPostgres(url.href);
     try {
-      const migration = readFileSync(
-        new URL('../migrations/0001_ledger.sql', import.meta.url),
-        'utf8',
-      );
-      await setup.execute(sql.raw(migration));
+      for (const name of [
+        '0001_ledger.sql',
+        '0002_research_observations.sql',
+        '0003_treasury_outcomes.sql',
+      ]) {
+        const migration = readFileSync(
+          new URL(`../migrations/${name}`, import.meta.url),
+          'utf8',
+        );
+        await setup.execute(sql.raw(migration));
+      }
       await setup.execute(
         sql`INSERT INTO deployment_scope (scope) VALUES ('development')`,
       );
@@ -1062,6 +1321,79 @@ async function withPostgres(run: (url: string) => Promise<void>) {
     await root.$client.end();
   }
 }
+
+it.skipIf(!postgresTestUrl)(
+  'enforces history cutoff and reads indexed treasury samples in Postgres',
+  async () => {
+    await withPostgres(async (url) => {
+      const store = await openPostgres(url, 'development');
+      const observedAt = new Date(300_000).toISOString();
+      const sample = {
+        ticker: 'TEST',
+        bucket: 1,
+        observedAt,
+        spotBlockNumber: '1',
+        stance: 'NEUTRAL' as const,
+        isMarketOpen: true,
+        cards: [],
+        mark: null,
+      };
+      try {
+        await store.observe([sample], observedAt);
+        await store.observe([sample], observedAt);
+        expect(await store.observations(observedAt, 'TEST')).toEqual([sample]);
+        expect(
+          await store.observations(
+            observedAt,
+            'TEST',
+            1,
+            new Date(299_000).toISOString(),
+          ),
+        ).toEqual([]);
+        const valuation = {
+          blockNumber: '2',
+          cashMicrousdc: '20000',
+          observedAt,
+          holdings: [],
+          marks: [],
+        };
+        await store.saveTreasuryValuation(recipient, 1, valuation);
+        await store.saveTreasuryValuation(recipient, 1, valuation);
+        expect(
+          await store.treasuryValuations(recipient, observedAt, observedAt),
+        ).toEqual([valuation]);
+        const funding = {
+          kind: 'tidepoolSweep' as const,
+          block: '2',
+          network: baseNetwork,
+          hash: numberToHex(6, { size: 32 }),
+          logIndex: 1,
+          netFundingUsdc: '20000',
+          treasury: recipient,
+        };
+        const rebalance = {
+          kind: 'rebalance' as const,
+          block: '3',
+          network: baseNetwork,
+          hash: numberToHex(7, { size: 32 }),
+          logIndex: 2,
+          epoch: '1',
+          treasury: recipient,
+          swapsCount: '0',
+        };
+        await store.saveHistory('synthetic-index', 4n, [funding, rebalance]);
+        expect(
+          await store.treasuryEvents(recipient, baseNetwork, '1', '3'),
+        ).toEqual([funding]);
+        expect(
+          await store.epochRebalances(recipient, baseNetwork, '1'),
+        ).toEqual([rebalance]);
+      } finally {
+        await store.close();
+      }
+    });
+  },
+);
 
 it.skipIf(!postgresTestUrl)(
   'recovers the payout-gated Unichain checkout in Postgres',

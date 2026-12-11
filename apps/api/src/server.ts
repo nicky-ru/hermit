@@ -6,6 +6,8 @@ import {
 } from '@hermit/agent-core';
 import {
   createAerodromeReader,
+  createExecutionQuotes,
+  createExternalEvidence,
   ERC8004_IDENTITY,
   ERC8004_REPUTATION,
   identityRegistryAbi,
@@ -52,10 +54,13 @@ export async function createRuntime(
     : openStore(env.SQLITE_PATH);
   const writesEnabled = writesAllowed(env);
   const metadataUrl = env.ERC8004_METADATA_ORIGIN ?? env.PUBLIC_BASE_URL;
+  const timing = (event: Record<string, unknown>) =>
+    console.info('Hermit timing', event);
   try {
     const payments = await createX402({
       store,
       wallets,
+      timing,
       base: { usdc: tidepool.baseSepolia.usdc, recipient: treasuryAddress },
       unichain: {
         usdc: tidepool.unichainSepolia.usdc,
@@ -78,15 +83,14 @@ export async function createRuntime(
         ? { proofStartBlock: BigInt(env.BASE_PROOF_START_BLOCK) }
         : {}),
     });
-    const aerodrome = createAerodromeReader(
-      createPublicClient({
-        chain: base,
-        transport: http(env.BASE_MAINNET_RPC_URL, {
-          timeout: 8000,
-          retryCount: 1,
-        }),
+    const baseMainnet = createPublicClient({
+      chain: base,
+      transport: http(env.BASE_MAINNET_RPC_URL, {
+        timeout: 8000,
+        retryCount: 1,
       }),
-    );
+    });
+    const aerodrome = createAerodromeReader(baseMainnet);
     const providerKey = env[PROVIDER_KEY_NAMES[env.HERMIT_LLM_PROVIDER]];
     const model =
       writesEnabled && providerKey
@@ -96,10 +100,23 @@ export async function createRuntime(
             providerKey,
           )
         : undefined;
+    const externalEvidence = createExternalEvidence({
+      ...(env.MASSIVE_API_KEY ? { massiveApiKey: env.MASSIVE_API_KEY } : {}),
+      quotes: env.HERMIT_MASSIVE_QUOTES === '1',
+      news: env.HERMIT_BENZINGA_NEWS === '1',
+      earnings: env.HERMIT_BENZINGA_EARNINGS === '1',
+      ...(env.HERMIT_SEC_USER_AGENT
+        ? { secUserAgent: env.HERMIT_SEC_USER_AGENT }
+        : {}),
+    });
     const research = createResearch({
       spec,
+      timing,
+      externalEvidence,
+      ...(externalEvidence.news ? { news: externalEvidence.news } : {}),
       ...(model ? { model } : {}),
       aerodrome,
+      executionQuotes: createExecutionQuotes(baseMainnet),
       store,
       treasury,
       ...(options.requireUnichainToolCall
@@ -115,6 +132,7 @@ export async function createRuntime(
       research,
       payments,
       store,
+      timing,
       requireUnichainUpdate:
         options.requireUnichainUpdate === true ||
         options.requireUnichainToolCall === true,
@@ -134,6 +152,7 @@ export async function createRuntime(
     });
     const app = await createApp({
       checkout,
+      timing,
       writesEnabled,
       metadataUrl,
       feedbackUrl: env.ERC8004_FEEDBACK_ORIGIN ?? env.PUBLIC_BASE_URL,

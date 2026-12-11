@@ -4,21 +4,30 @@ import {
   CitationTable,
   HashLink,
   ObservedAt,
+  ResearchHistory,
   SourceLink,
   StancePill,
-  TraceList,
+  ToolSummaryTable,
   TxLink,
   weight,
 } from './evidence.js';
+import { dollars, safeUrl, time } from './format.js';
 import type {
+  Assessment,
+  Brief,
   CheckoutState,
   FeedbackState,
+  Hex,
+  MarketContext,
   Order,
+  Payee,
   Proof,
   Purchase,
   Rail,
+  TreasuryOutcome,
   Tx,
 } from './model.js';
+import { TreasuryResult, TreasurySnapshot } from './treasury-evidence.js';
 import { Button, Panel, StatusPill } from './ui/index.js';
 
 const rails: Record<Rail, string> = {
@@ -35,6 +44,9 @@ export function Playground({
   onReset,
   feedback,
   onFeedback,
+  payee,
+  onReloadPayee,
+  outcome,
 }: {
   proof: Proof | null;
   order: Order;
@@ -44,6 +56,9 @@ export function Playground({
   onReset: () => void;
   feedback: FeedbackState;
   onFeedback: (value: number) => void;
+  payee: Payee | null | undefined;
+  onReloadPayee?: () => void;
+  outcome?: TreasuryOutcome | null | undefined;
 }) {
   const result = checkout.status === 'paid' ? checkout.purchase : undefined;
   const locked =
@@ -167,6 +182,22 @@ export function Playground({
                 <dt>Rail</dt>
                 <dd>{rails[order.chain]}</dd>
               </div>
+              <div>
+                <dt>Payee</dt>
+                <dd>
+                  {payee ? (
+                    <HashLink
+                      value={payee.address}
+                      chain={payee.chainId}
+                      type="address"
+                    />
+                  ) : payee === null ? (
+                    <Button onClick={onReloadPayee}>Retry payment terms</Button>
+                  ) : (
+                    'Loading payment terms…'
+                  )}
+                </dd>
+              </div>
             </dl>
             {checkout.status === 'paid' ? (
               <Button onClick={onReset}>Start a new purchase</Button>
@@ -175,6 +206,7 @@ export function Playground({
                 variant="primary"
                 disabled={
                   checkout.status === 'sending' ||
+                  (!locked && !payee) ||
                   (order.tier === 'signal' && !order.ticker)
                 }
                 onClick={onBuy}
@@ -218,12 +250,14 @@ export function Playground({
             checkout={checkout}
             chain={order.chain}
             history={proof?.transactionHistory ?? []}
+            outcome={outcome}
           />
         </Panel>
       </div>
       {result ? (
         <PurchaseResult
           purchase={result}
+          outcome={outcome}
           feedback={feedback}
           canRate={Boolean(proof?.identity.onchain)}
           onFeedback={onFeedback}
@@ -242,11 +276,13 @@ export function Playground({
 
 function PurchaseResult({
   purchase: result,
+  outcome,
   feedback,
   canRate,
   onFeedback,
 }: {
   purchase: Purchase;
+  outcome?: TreasuryOutcome | null | undefined;
   feedback: FeedbackState;
   canRate: boolean;
   onFeedback: (value: number) => void;
@@ -269,7 +305,7 @@ function PurchaseResult({
         }
         accent
       >
-        <PurchaseResearch purchase={result} />
+        <PurchaseResearch purchase={result} outcome={outcome} />
       </Panel>
       <div className="receipt-stack">
         <Panel
@@ -365,23 +401,68 @@ function PurchaseResult({
   );
 }
 
+function CommitmentStatus({
+  hash,
+  brief,
+  hasReceipt,
+  expired,
+}: {
+  hash: Hex | null | undefined;
+  brief: Brief | undefined;
+  hasReceipt: boolean;
+  expired: boolean;
+}) {
+  if (hash) return <StatusPill tone="pos">Committed</StatusPill>;
+  if (!brief)
+    return (
+      <StatusPill>
+        {hasReceipt ? 'Signal only' : 'Awaiting research'}
+      </StatusPill>
+    );
+  if (brief.action !== 'UPDATE_WEIGHTS')
+    return <ActionPill action={brief.action} />;
+  return (
+    <StatusPill tone="warn">
+      {expired || brief.commitment?.status === 'expired'
+        ? 'Expired'
+        : 'Pending'}
+    </StatusPill>
+  );
+}
+
 function Pipeline({
   checkout,
   chain,
   history,
+  outcome,
 }: {
   checkout: CheckoutState;
   chain: Rail;
   history: readonly Tx[];
+  outcome?: TreasuryOutcome | null | undefined;
 }) {
   const confirmed = checkout.status === 'paid' ? checkout.purchase : undefined;
   const receipt = confirmed?.proofOfPayment;
   const brief =
     confirmed && 'action' in confirmed.result ? confirmed.result : undefined;
-  const { sweep, commitHash, rebalance, callback } = pipelineEvidence(
-    confirmed,
+  const commitHash = outcome?.commitment?.txHash ?? brief?.commitment?.txHash;
+  const { sweep, callback } = pipelineEvidence(
+    receipt,
     history,
+    commitHash ?? undefined,
   );
+  const fillTx = outcome?.fills[0]?.txHash ?? outcome?.rebalance?.txHash;
+  const rebalanceLabel = outcome?.fills.length
+    ? 'Verified fills'
+    : outcome?.status === 'zero_swap_rebalance'
+      ? 'Zero swaps'
+      : outcome?.status === 'expired'
+        ? 'Expired'
+        : outcome?.status === 'indexing'
+          ? 'Indexing'
+          : brief?.action === 'UPDATE_WEIGHTS'
+            ? 'Awaiting verified fills'
+            : 'No execution observed';
   return (
     <ol className="pipeline">
       <SettlementStep checkout={checkout} chain={chain} />
@@ -389,27 +470,22 @@ function Pipeline({
       <li>
         <div>
           <strong>Weights commitment</strong>
-          {commitHash ? (
-            <StatusPill tone="pos">Committed</StatusPill>
-          ) : brief && brief.action !== 'UPDATE_WEIGHTS' ? (
-            <ActionPill action={brief.action} />
-          ) : (
-            <StatusPill tone={brief ? 'warn' : 'neutral'}>
-              {brief
-                ? 'Pending'
-                : receipt
-                  ? 'Signal only'
-                  : 'Awaiting research'}
-            </StatusPill>
-          )}
+          <CommitmentStatus
+            hash={commitHash}
+            brief={brief}
+            hasReceipt={!!receipt}
+            expired={outcome?.status === 'expired'}
+          />
         </div>
         {commitHash && <HashLink value={commitHash} chain={84532} />}
       </li>
       <li>
         <div>
           <strong>Treasury rebalance</strong>
-          <StatusPill tone={rebalance ? 'pos' : receipt ? 'warn' : 'neutral'}>
-            {rebalance ? 'Epoch executed' : 'No execution observed'}
+          <StatusPill
+            tone={outcome?.fills.length ? 'pos' : receipt ? 'warn' : 'neutral'}
+          >
+            {rebalanceLabel}
           </StatusPill>
         </div>
         {callback && (
@@ -417,12 +493,9 @@ function Pipeline({
             Lasna callback <TxLink tx={callback} />
           </span>
         )}
-        {rebalance && (
+        {fillTx && (
           <span className="pipeline-link">
-            Base execution for epoch{' '}
-            <span className="mono">{rebalance.epoch}</span>{' '}
-            <TxLink tx={rebalance} />
-            {Number(rebalance.swapsCount) > 0 && <> · Holdings updated</>}
+            Base execution <HashLink value={fillTx} chain={84532} />
           </span>
         )}
       </li>
@@ -499,12 +572,10 @@ function SettlementStep({
 }
 
 function pipelineEvidence(
-  purchase: Purchase | undefined,
+  receipt: Purchase['proofOfPayment'] | undefined,
   history: readonly Tx[],
+  commitHash: string | undefined,
 ) {
-  const receipt = purchase?.proofOfPayment;
-  const brief =
-    purchase && 'action' in purchase.result ? purchase.result : undefined;
   const related = (kind: string, source?: string) =>
     source
       ? history.find(
@@ -517,83 +588,285 @@ function pipelineEvidence(
     receipt?.chainId === 1301
       ? related('tidepoolSweep', receipt.txHash)
       : undefined;
-  const commitHash = brief?.commitment?.txHash;
-  const commit = commitHash
-    ? history.find(
-        (tx) =>
-          tx.kind === 'weightsCommitted' &&
-          tx.epoch &&
-          tx.hash.toLowerCase() === commitHash.toLowerCase(),
-      )
-    : undefined;
-  const rebalance =
-    commit?.epoch && commit.block
-      ? history.find(
-          (tx) =>
-            tx.kind === 'rebalance' &&
-            tx.epoch === commit.epoch &&
-            tx.block &&
-            (BigInt(tx.block) > BigInt(commit.block ?? 0) ||
-              (tx.block === commit.block &&
-                (tx.logIndex ?? -1) > (commit.logIndex ?? Infinity))),
-        )
-      : undefined;
-  const callback =
-    related('reactiveCallback', commitHash ?? undefined) ??
-    related(
-      'reactiveCallback',
-      sweep?.hash ?? (receipt?.chainId === 84532 ? receipt.txHash : undefined),
-    );
-  return { sweep, commitHash, rebalance, callback };
+  return {
+    sweep,
+    callback:
+      related('reactiveCallback', commitHash) ??
+      related(
+        'reactiveCallback',
+        sweep?.hash ??
+          (receipt?.chainId === 84532 ? receipt.txHash : undefined),
+      ),
+  };
 }
 
-function PurchaseResearch({ purchase }: { purchase: Purchase }) {
+function Observation({ assessment }: { assessment: Assessment }) {
+  const { navObservedAt, spotObservedAt, spotMinusNavMs, spotBlockNumber } =
+    assessment;
+  const difference =
+    spotMinusNavMs === null ? null : Math.abs(spotMinusNavMs) / 60_000;
+  const older = (spotMinusNavMs ?? 0) > 0 ? 'NAV' : 'Spot';
+  return (
+    <>
+      {assessment.comparison === 'point_in_time' && (
+        <p>Point-in-time comparison</p>
+      )}
+      {assessment.comparison === 'persistent' &&
+        assessment.persistentSince &&
+        spotObservedAt && (
+          <p>
+            Persistent across samples from{' '}
+            <span className="mono">
+              {time(assessment.persistentSince)} to {time(spotObservedAt)}
+            </span>
+          </p>
+        )}
+      <p className="mono">
+        {navObservedAt && (
+          <span>
+            Coinbase NAV {time(navObservedAt)}
+            {assessment.navBlockNumber &&
+              ` · Block ${assessment.navBlockNumber}`}{' '}
+            ·{' '}
+          </span>
+        )}
+        {spotObservedAt && (
+          <span>
+            Aerodrome spot {time(spotObservedAt)}
+            {spotBlockNumber && ` · Base block ${spotBlockNumber}`}
+          </span>
+        )}
+      </p>
+      {difference !== null && (
+        <p className={difference >= 20 ? 'mono signal-warn' : 'mono'}>
+          {difference > 0
+            ? `${older} ${Number(difference.toFixed(1))} min older`
+            : 'Observation times match'}
+        </p>
+      )}
+    </>
+  );
+}
+
+function SupplementalEvidence({ rows }: { rows: readonly MarketContext[] }) {
+  return (
+    <ul className="allocations">
+      {rows.map(({ ticker, equity, earnings, filings }) => (
+        <li key={ticker}>
+          <strong>{ticker}</strong>
+          {equity.data &&
+          equity.midpointUsd !== undefined &&
+          equity.tokenEquivalentUsd !== undefined ? (
+            <p className="mono">
+              <a href={safeUrl(equity.data.sourceUrl)}>
+                Underlying midpoint {dollars(equity.midpointUsd)} ↗
+              </a>
+              {' · '}
+              <a href={safeUrl(equity.multiplierSourceUrl ?? '')}>
+                Multiplier-adjusted {dollars(equity.tokenEquivalentUsd)} ↗
+              </a>
+              {' · '}
+              {time(equity.data.observedAt)} ·{' '}
+              {equity.session === 'regular'
+                ? 'Regular session'
+                : 'Outside regular session'}
+              {!equity.fresh && ' · Stale'}
+            </p>
+          ) : (
+            <p>
+              Underlying equity quote{' '}
+              {equity.status === 'not_configured'
+                ? 'not configured'
+                : 'unavailable'}
+            </p>
+          )}
+          {earnings.data?.map(({ date, status, sourceUrl }) => (
+            <p key={date}>
+              Earnings ·{' '}
+              <a className="mono" href={safeUrl(sourceUrl)}>
+                {date} · {status} ↗
+              </a>
+            </p>
+          ))}
+          {earnings.status !== 'available' && (
+            <p>
+              Earnings source{' '}
+              {earnings.status === 'not_configured'
+                ? 'not configured'
+                : 'unavailable'}
+            </p>
+          )}
+          {filings.data?.map(({ form, observedAt, sourceUrl }) => (
+            <p key={sourceUrl}>
+              Issuer filing ·{' '}
+              <a href={safeUrl(sourceUrl)}>
+                {form} · <span className="mono">{time(observedAt)}</span> ↗
+              </a>
+            </p>
+          ))}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PurchaseResearch({
+  purchase,
+  outcome,
+}: {
+  purchase: Purchase;
+  outcome?: TreasuryOutcome | null | undefined;
+}) {
   const { result } = purchase;
   const brief = 'action' in result ? result : undefined;
+  const proposed = brief?.action === 'UPDATE_WEIGHTS';
+  const rows = brief?.assessments ?? (proposed ? brief?.allocations : []);
   return (
     <>
       <div className="panel-foot">
         <ObservedAt at={result.observedAt} />
-        <span className="mono">
-          Base Mainnet block {result.mainnetBlockNumber}
-        </span>
+        {result.validUntil && (
+          <span className="mono">
+            Evidence valid until {time(result.validUntil)}
+          </span>
+        )}
       </div>
       {result.blockers.length > 0 && (
         <p className="panel-body signal-warn">
           Strategy gates · {result.blockers.join(' · ')}
         </p>
       )}
+      {'assessment' in result && result.assessment && (
+        <div className="panel-body">
+          <p>
+            <StancePill stance={result.assessment.stance} />{' '}
+            {result.assessment.rationale}
+          </p>
+          <Observation assessment={result.assessment} />
+        </div>
+      )}
       {brief && (
         <>
-          <ul className="allocations">
-            {brief.allocations.map((item) => (
-              <li key={item.ticker}>
-                <div>
-                  <strong>{item.ticker}</strong>
-                  <StancePill stance={item.stance} />
-                  <span className="mono">{weight(item.weightBps)}</span>
-                </div>
-                <p>{item.rationale}</p>
-                <div className="sources">
-                  {item.evidenceIds.flatMap((id) => {
-                    const cite = brief.citations[id];
-                    return cite ? [<SourceLink key={id} cite={cite} />] : [];
-                  })}
-                </div>
-              </li>
-            ))}
-          </ul>
           <div className="panel-foot">
-            <span>Invalidation · {brief.invalidation}</span>
+            <strong>
+              {proposed
+                ? 'Proposed target weights'
+                : 'No allocation change submitted'}
+            </strong>
             <HashLink value={brief.thesisHash} />
           </div>
-          <TraceList trace={brief.toolTrace} />
+          {brief.actionReason && (
+            <p className="panel-body">{brief.actionReason.message}</p>
+          )}
+          {brief.treasuryAtDecision && (
+            <TreasurySnapshot snapshot={brief.treasuryAtDecision} />
+          )}
+          <TreasuryResult
+            outcome={outcome}
+            thesisHash={brief.thesisHash}
+            settledWithoutUpdate={!proposed}
+          />
+          {brief.coverage && (
+            <div className="panel-foot">
+              <span>
+                {brief.coverage.news === 'not_configured'
+                  ? 'News source not configured'
+                  : brief.coverage.news === 'unavailable'
+                    ? 'News source unavailable'
+                    : 'News source configured'}
+              </span>
+              <span>
+                {brief.coverage.independentGradedSamples
+                  ? `${brief.coverage.independentGradedSamples} independent graded observations`
+                  : brief.coverage.gradedSamples === null
+                    ? 'Graded history unavailable'
+                    : brief.coverage.gradedSamples === 0
+                      ? outcome?.sampleCount
+                        ? 'No prior research grades'
+                        : 'No graded history yet'
+                      : `${brief.coverage.gradedSamples} graded samples`}
+              </span>
+            </div>
+          )}
+          {rows && rows.length > 0 && (
+            <ul className="allocations">
+              {rows.map((item) => {
+                const target = proposed
+                  ? brief.allocations.find(
+                      ({ ticker }) => ticker === item.ticker,
+                    )
+                  : undefined;
+                return (
+                  <li key={item.ticker}>
+                    <div>
+                      <strong>{item.ticker}</strong>
+                      <StancePill stance={item.stance} />
+                      {target && (
+                        <span className="mono">{weight(target.weightBps)}</span>
+                      )}
+                    </div>
+                    <p className="mono">{item.rationale}</p>
+                    {'comparison' in item && <Observation assessment={item} />}
+                    <div className="sources">
+                      {item.evidenceIds.flatMap((id) => {
+                        const cite = brief.citations[id];
+                        return cite
+                          ? [<SourceLink key={id} cite={cite} />]
+                          : [];
+                      })}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {brief.assessments && (
+            <div className="panel-foot">
+              <span>Invalidation · {brief.invalidation}</span>
+            </div>
+          )}
+          {!!brief.researchHistory?.length && (
+            <ResearchHistory entries={brief.researchHistory} />
+          )}
+          {!!brief.marketContext?.length && (
+            <details className="panel-body">
+              <summary>Underlying equity and issuer evidence</summary>
+              <SupplementalEvidence rows={brief.marketContext} />
+              {brief.issuerMechanics && (
+                <p>
+                  <a href={safeUrl(brief.issuerMechanics.sourceUrl)}>
+                    {brief.issuerMechanics.policy} ↗
+                  </a>
+                  {brief.issuerMechanics.settlementTime === null &&
+                    ' Settlement timing is unavailable.'}
+                </p>
+              )}
+            </details>
+          )}
+          {!!brief.headlines?.length && (
+            <ul className="allocations">
+              {brief.headlines.map(
+                ({ ticker, title, sourceUrl, observedAt }) => (
+                  <li key={`${ticker}-${sourceUrl}`}>
+                    <a href={safeUrl(sourceUrl)}>
+                      {ticker} · {title} ↗
+                    </a>{' '}
+                    <ObservedAt at={observedAt} />
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+          <ToolSummaryTable rows={brief.toolSummary} />
         </>
       )}
       <CitationTable
         citations={
           'action' in result
-            ? Object.values(result.citations)
+            ? Object.entries(result.citations).map(([id, cite]) => ({
+                ...cite,
+                id,
+              }))
             : result.citations
         }
       />

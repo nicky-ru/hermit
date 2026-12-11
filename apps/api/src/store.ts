@@ -14,13 +14,25 @@ import type {
   SettleResponse,
 } from '@x402/core/types';
 import type { Hex } from 'viem';
+import type {
+  ResearchObservation,
+  ResearchSummary,
+} from './research-history.js';
+import type { TreasuryValuation } from './treasury-outcome.js';
 
 export interface CallSnapshot {
   readonly id: string;
   readonly observedAt: string;
   readonly isMarketOpen: boolean;
   readonly marks: readonly MarketMark[];
-  readonly decision: Investigation;
+  readonly decision: Omit<
+    Investigation,
+    'assessments' | 'allocationChange' | 'decisionReason'
+  > &
+    Partial<
+      Pick<Investigation, 'assessments' | 'allocationChange' | 'decisionReason'>
+    >;
+  readonly validUntil?: string;
   readonly thesisHash: Hex;
   readonly commitTx?: Hex;
 }
@@ -106,6 +118,7 @@ export interface TxRecord {
   readonly treasury?: string;
   readonly netFundingUsdc?: string;
   readonly sourceTxHash?: Hex;
+  readonly thesisHash?: Hex;
   readonly trade?: {
     asset: string;
     side: 'buy' | 'sell';
@@ -161,6 +174,21 @@ export function openStore(path: string) {
       payment_id TEXT NOT NULL REFERENCES payments(id), rating INTEGER NOT NULL,
       uri TEXT NOT NULL UNIQUE, json TEXT NOT NULL, PRIMARY KEY (payment_id)
     );
+    CREATE TABLE IF NOT EXISTS research_observations (
+      ticker TEXT NOT NULL, bucket INTEGER NOT NULL, observed_at TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY (ticker, bucket)
+    );
+    CREATE INDEX IF NOT EXISTS research_observations_time ON research_observations (observed_at);
+    CREATE TABLE IF NOT EXISTS research_summaries (
+      ticker TEXT PRIMARY KEY, bucket INTEGER NOT NULL, data TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS treasury_valuations (
+      treasury TEXT NOT NULL, bucket INTEGER NOT NULL, observed_at TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY (treasury, bucket)
+    );
+    CREATE INDEX IF NOT EXISTS treasury_valuations_time ON treasury_valuations (treasury, observed_at);
+    CREATE INDEX IF NOT EXISTS paid_thesis_hash ON payments (lower(json_extract(data, '$.call.thesisHash')));
+    CREATE INDEX IF NOT EXISTS treasury_rebalance_epoch ON tx_history (json_extract(data, '$.epoch')) WHERE kind = 'rebalance';
     CREATE TABLE IF NOT EXISTS cursors (name TEXT PRIMARY KEY, next_block TEXT NOT NULL);
   `);
 
@@ -484,6 +512,14 @@ export function openStore(path: string) {
         .get(network, hash.toLowerCase());
       return row ? json<PaymentRecord>(row) : undefined;
     },
+    paymentForThesis(hash: Hex) {
+      const row = db
+        .prepare(`SELECT data FROM payments
+        WHERE lower(json_extract(data, '$.call.thesisHash')) = ?
+          AND json_extract(data, '$.settlement.success') = 1 LIMIT 1`)
+        .get(hash.toLowerCase());
+      return row ? json<PaymentRecord>(row) : undefined;
+    },
     savePayment(record: PaymentRecord, checkoutId?: string) {
       return transaction(() => {
         const existing = readPayment.get(record.id);
@@ -626,6 +662,109 @@ export function openStore(path: string) {
         for (const tx of txs) insertTx(tx);
         writeCursor.run(name, nextBlock.toString());
       });
+    },
+    observe(samples: readonly ResearchObservation[], cutoff: string) {
+      const insert = db.prepare(
+        'INSERT OR IGNORE INTO research_observations VALUES (?, ?, ?, ?)',
+      );
+      transaction(() => {
+        for (const sample of samples)
+          insert.run(
+            sample.ticker,
+            sample.bucket,
+            sample.observedAt,
+            JSON.stringify(sample),
+          );
+        db.prepare(
+          'DELETE FROM research_observations WHERE observed_at < ?',
+        ).run(cutoff);
+      });
+    },
+    observations(
+      from: string,
+      ticker: string | null = null,
+      limit: number | null = null,
+      availableThrough: string | null = null,
+    ) {
+      return db
+        .prepare(
+          `SELECT data FROM research_observations WHERE observed_at >= ? AND (? IS NULL OR ticker = ?)
+          AND (? IS NULL OR (observed_at <= ? AND COALESCE(json_extract(data, '$.collectedAt'), observed_at) <= ?))
+          ORDER BY bucket, ticker LIMIT COALESCE(?, -1)`,
+        )
+        .all(
+          from,
+          ticker,
+          ticker,
+          availableThrough,
+          availableThrough,
+          availableThrough,
+          limit,
+        )
+        .map(json<ResearchObservation>);
+    },
+    saveTreasuryValuation(
+      treasury: string,
+      bucket: number,
+      valuation: TreasuryValuation,
+    ) {
+      db.prepare(
+        'INSERT OR IGNORE INTO treasury_valuations VALUES (?, ?, ?, ?)',
+      ).run(
+        treasury.toLowerCase(),
+        bucket,
+        valuation.observedAt,
+        JSON.stringify(valuation),
+      );
+    },
+    treasuryValuations(treasury: string, from: string, through: string) {
+      return db
+        .prepare(`SELECT data FROM treasury_valuations
+        WHERE treasury = ? AND observed_at >= ? AND observed_at <= ? ORDER BY observed_at`)
+        .all(treasury.toLowerCase(), from, through)
+        .map(json<TreasuryValuation>);
+    },
+    epochRebalances(treasury: string, network: string, epoch: string) {
+      return db
+        .prepare(`SELECT data FROM tx_history
+        WHERE network = ? AND kind = 'rebalance' AND json_extract(data, '$.epoch') = ?
+          AND (json_extract(data, '$.treasury') IS NULL OR lower(json_extract(data, '$.treasury')) = ?)
+        ORDER BY CAST(json_extract(data, '$.block') AS INTEGER), log_index`)
+        .all(network, epoch, treasury.toLowerCase())
+        .map(json<TxRecord>);
+    },
+    treasuryEvents(
+      treasury: string,
+      network: string,
+      after: string,
+      through: string,
+    ) {
+      return db
+        .prepare(`SELECT data FROM tx_history
+        WHERE network = ? AND lower(json_extract(data, '$.treasury')) = ?
+          AND CAST(json_extract(data, '$.block') AS INTEGER) > CAST(? AS INTEGER)
+          AND CAST(json_extract(data, '$.block') AS INTEGER) <= CAST(? AS INTEGER)
+          AND (kind = 'trade' OR json_extract(data, '$.netFundingUsdc') IS NOT NULL)`)
+        .all(network, treasury.toLowerCase(), after, through)
+        .map(json<TxRecord>);
+    },
+    saveResearchSummaries(
+      bucket: number,
+      summaries: readonly ResearchSummary[],
+    ) {
+      const write = db.prepare(`INSERT INTO research_summaries VALUES (?, ?, ?)
+        ON CONFLICT (ticker) DO UPDATE SET bucket = excluded.bucket, data = excluded.data
+        WHERE excluded.bucket >= research_summaries.bucket`);
+      transaction(() => {
+        for (const summary of summaries)
+          write.run(summary.ticker, bucket, JSON.stringify(summary));
+      });
+    },
+    researchSummaries() {
+      return db
+        .prepare('SELECT data FROM research_summaries ORDER BY ticker')
+        .all()
+        .map(json<ResearchSummary>);
     },
     grade(marks: readonly MarketMark[], markedAt: string) {
       const hours = 3_600_000;

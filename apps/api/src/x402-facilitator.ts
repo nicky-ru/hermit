@@ -69,6 +69,7 @@ export async function createX402(input: {
   unichain: { usdc: Address; recipient: Address };
   demoBuyerKey?: Hex;
   store?: Store;
+  timing?: (event: Record<string, unknown>) => void;
 }) {
   const { wallets, store } = input;
   const paymentContext = new AsyncLocalStorage<string>();
@@ -98,6 +99,20 @@ export async function createX402(input: {
       if (!id) throw new Error('Missing durable settlement operation');
       return `payment:${id}:${step}`;
     }
+    async function timed<T>(stage: string, run: () => Promise<T>) {
+      const start = performance.now();
+      const id = paymentContext.getStore();
+      try {
+        return await run();
+      } finally {
+        input.timing?.({
+          stage,
+          id,
+          network,
+          elapsedMs: performance.now() - start,
+        });
+      }
+    }
     const signer = toFacilitatorEvmSigner(
       {
         address: wallets.account.address,
@@ -107,17 +122,17 @@ export async function createX402(input: {
             args as Parameters<typeof reader.verifyTypedData>[0],
           ),
         getCode: reader.getCode,
-        writeContract: journal
-          ? (request) => {
-              const data = encodeFunctionData(request);
-              return journal.send(operation('settle'), {
-                to: request.address,
-                data: request.dataSuffix
-                  ? concatHex([data, request.dataSuffix])
-                  : data,
-              });
-            }
-          : wallet.writeContract,
+        writeContract: (request) =>
+          timed('settlement_send', () => {
+            if (!journal) return wallet.writeContract(request);
+            const data = encodeFunctionData(request);
+            return journal.send(operation('settle'), {
+              to: request.address,
+              data: request.dataSuffix
+                ? concatHex([data, request.dataSuffix])
+                : data,
+            });
+          }),
         sendTransaction: journal
           ? (request) => {
               if (!request.to || !request.data)
@@ -128,7 +143,10 @@ export async function createX402(input: {
               });
             }
           : wallet.sendTransaction,
-        waitForTransactionReceipt: reader.waitForTransactionReceipt,
+        waitForTransactionReceipt: (request) =>
+          timed('settlement_receipt_wait', () =>
+            reader.waitForTransactionReceipt(request),
+          ),
       },
       { confirmationTimeoutMs: 30_000 },
     );

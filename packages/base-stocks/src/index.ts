@@ -19,6 +19,17 @@ export {
   reputationRegistryAbi,
 } from './erc8004.js';
 export {
+  baseUsdc,
+  createExecutionQuotes,
+  type ExecutionQuote,
+  type ExecutionQuotes,
+  unsignedSwap,
+} from './execution-quotes.js';
+export {
+  createExternalEvidence,
+  issuerMechanics,
+} from './external-evidence.js';
+export {
   deriveTidepoolMerchantId,
   loadTidepoolConfig,
   pooledRouterAbi,
@@ -31,4 +42,4 @@ export {
   fetchTokenizedStocks,
   type TokenizedStock,
 } from './tokenized-stocks-api.js';
-export { createStockTools } from './tools/index.js';
+export { type CatalystHeadline, createStockTools } from './tools/index.js';

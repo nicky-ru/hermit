@@ -5,6 +5,12 @@ import { z } from 'zod';
 import type { AerodromeReader } from '../aerodrome-reader.js';
 import { type StockSnapshot, signal } from '../collectors/index.js';
 
+export interface CatalystHeadline {
+  title: string;
+  sourceUrl: string;
+  observedAt: string;
+}
+
 export function createStockTools(input: {
   snapshot: StockSnapshot;
   aerodrome: Pick<AerodromeReader, 'quoteBuy'>;
@@ -12,13 +18,26 @@ export function createStockTools(input: {
   trackRecord: (
     ticker: string,
     isMarketOpen: boolean,
-  ) => readonly Grade[] | Promise<readonly Grade[]>;
+  ) => readonly Grade[] | null | Promise<readonly Grade[] | null>;
   trackRecordUrl: string;
-  news?: (
-    ticker: string,
-  ) => Promise<readonly { title: string; sourceUrl: string }[]>;
+  news?: (ticker: string) => Promise<readonly CatalystHeadline[]>;
+  onRead?: () => void;
 }) {
-  const { snapshot, lotUsdc } = input;
+  const { snapshot, lotUsdc, news } = input;
+  const quotes = new Map<string, Promise<number>>();
+  const headlines = new Map<string, Promise<readonly CatalystHeadline[]>>();
+  const read = <T>(
+    cache: Map<string, Promise<T>>,
+    key: string,
+    load: () => Promise<T>,
+  ) => {
+    const previous = cache.get(key);
+    if (previous) return previous;
+    input.onRead?.();
+    const result = load();
+    cache.set(key, result);
+    return result;
+  };
   const tickerSchema = z.object({
     ticker: z
       .string()
@@ -57,9 +76,8 @@ export function createStockTools(input: {
           ),
         ];
         try {
-          const slippage = await input.aerodrome.quoteBuy(
-            mark,
-            parseUnits(lotUsdc.toString(), 6),
+          const slippage = await read(quotes, ticker, () =>
+            input.aerodrome.quoteBuy(mark, parseUnits(lotUsdc.toString(), 6)),
           );
           signals.push(
             signal(
@@ -101,38 +119,38 @@ export function createStockTools(input: {
         };
       },
     }),
-    searchCatalystNews: tool({
-      description:
-        'Request linked catalyst headlines from the configured news source, when available.',
-      inputSchema: tickerSchema,
-      async execute({ ticker }) {
-        if (!input.news)
-          return {
-            status: 'News source is not configured',
-            headlines: [],
-            signals: [],
-          };
-        try {
-          return {
-            status: 'Available',
-            headlines: await input.news(ticker),
-            signals: [],
-          };
-        } catch {
-          return {
-            status: 'News source unavailable',
-            headlines: [],
-            signals: [],
-          };
+    ...(news
+      ? {
+          searchCatalystNews: tool({
+            description:
+              'Read linked and timestamped headlines from the configured source.',
+            inputSchema: tickerSchema,
+            async execute({ ticker }) {
+              try {
+                return {
+                  status: 'Available',
+                  headlines: await read(headlines, ticker, () => news(ticker)),
+                  signals: [],
+                };
+              } catch {
+                return {
+                  status: 'News source unavailable',
+                  headlines: [],
+                  signals: [],
+                };
+              }
+            },
+          }),
         }
-      },
-    }),
+      : {}),
     queryTrackRecord: tool({
       description:
         'Read Hermit’s graded outcomes for this ticker and the current market-hours regime.',
       inputSchema: tickerSchema,
       async execute({ ticker }) {
         const grades = await input.trackRecord(ticker, snapshot.isMarketOpen);
+        if (!grades)
+          return { status: 'Graded history unavailable', signals: [] };
         const origin = {
           observedAt: snapshot.observedAt,
           sourceUrl: input.trackRecordUrl,
@@ -147,16 +165,18 @@ export function createStockTools(input: {
               grades.length,
               'count',
             ),
-            ...grades.map((grade) =>
-              signal(
-                { observedAt: grade.markedAt, sourceUrl: grade.sourceUrl },
-                ticker,
-                'queryTrackRecord',
-                `marked_return_${grade.horizonHours}h`,
-                grade.returnBps,
-                'bps',
+            ...grades
+              .slice(0, 12)
+              .map((grade) =>
+                signal(
+                  { observedAt: grade.markedAt, sourceUrl: grade.sourceUrl },
+                  ticker,
+                  'queryTrackRecord',
+                  `marked_return_${grade.horizonHours}h`,
+                  grade.returnBps,
+                  'bps',
+                ),
               ),
-            ),
           ],
         };
       },

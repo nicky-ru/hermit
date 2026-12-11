@@ -35,6 +35,9 @@ function proofFixture(cursor: bigint) {
       [3_000_000n, 3_000_000n, [], [], [], []],
       [true, 1, 500_000n, 4n],
       { weightsBps: [], thesisHash: zeroHash },
+      100_000n,
+      1000,
+      15_000n,
     ])
     .mockResolvedValueOnce([]);
   const indexedRead = vi
@@ -53,6 +56,10 @@ function proofFixture(cursor: bigint) {
       saveHistory: vi.fn(),
       fundingUsdc,
       trades: () => [],
+      epochRebalances: () => [],
+      treasuryEvents: () => [],
+      saveTreasuryValuation: vi.fn(),
+      treasuryValuations: () => [],
     },
   });
   return { treasury, reads, indexedRead, fundingUsdc };
