@@ -22,7 +22,7 @@ function App() {
     <>
       <Telemetry proof={proof} playground={playground} />
       <main className="shell">
-        {!playground && <Landing />}
+        {!playground && <Landing proof={proof} loading={!proof && !error} />}
         <div id={playground ? undefined : 'research-desk'}>
           {error || proof?.degraded.length ? (
             <div className="notice live-notice" role="status">
@@ -104,7 +104,7 @@ function FixtureApp() {
           />
         ) : (
           <>
-            <Landing />
+            <Landing proof={proof} />
             <div id="research-desk">
               <Desk proof={proof} />
             </div>

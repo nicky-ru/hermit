@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { formatUnits } from 'viem';
 import {
   ActionPill,
   CitationTable,
@@ -19,7 +20,7 @@ import type {
   Rail,
   Tx,
 } from './model.js';
-import { Button, Panel, StatusPill } from './ui/index.js';
+import { Button, DataTable, Panel, StatusPill } from './ui/index.js';
 
 const rails: Record<Rail, string> = {
   'unichain-sepolia': 'Unichain Sepolia',
@@ -46,6 +47,7 @@ export function Playground({
   onFeedback: (value: number) => void;
 }) {
   const result = checkout.status === 'paid' ? checkout.purchase : undefined;
+  const evidence = pipelineEvidence(result, proof);
   const locked =
     checkout.status === 'sending' ||
     checkout.status === 'pending' ||
@@ -217,13 +219,15 @@ export function Playground({
           <Pipeline
             checkout={checkout}
             chain={order.chain}
-            history={proof?.transactionHistory ?? []}
+            evidence={evidence}
           />
         </Panel>
       </div>
       {result ? (
         <PurchaseResult
           purchase={result}
+          rebalance={evidence.rebalance}
+          proof={proof}
           feedback={feedback}
           canRate={Boolean(proof?.identity.onchain)}
           onFeedback={onFeedback}
@@ -242,11 +246,15 @@ export function Playground({
 
 function PurchaseResult({
   purchase: result,
+  rebalance,
+  proof,
   feedback,
   canRate,
   onFeedback,
 }: {
   purchase: Purchase;
+  rebalance: Tx | undefined;
+  proof: Proof | null;
   feedback: FeedbackState;
   canRate: boolean;
   onFeedback: (value: number) => void;
@@ -269,7 +277,11 @@ function PurchaseResult({
         }
         accent
       >
-        <PurchaseResearch purchase={result} />
+        <PurchaseResearch
+          purchase={result}
+          rebalance={rebalance}
+          proof={proof}
+        />
       </Panel>
       <div className="receipt-stack">
         <Panel
@@ -368,20 +380,16 @@ function PurchaseResult({
 function Pipeline({
   checkout,
   chain,
-  history,
+  evidence: { sweep, commitHash, rebalance, callback },
 }: {
   checkout: CheckoutState;
   chain: Rail;
-  history: readonly Tx[];
+  evidence: ReturnType<typeof pipelineEvidence>;
 }) {
   const confirmed = checkout.status === 'paid' ? checkout.purchase : undefined;
   const receipt = confirmed?.proofOfPayment;
   const brief =
     confirmed && 'action' in confirmed.result ? confirmed.result : undefined;
-  const { sweep, commitHash, rebalance, callback } = pipelineEvidence(
-    confirmed,
-    history,
-  );
   return (
     <ol className="pipeline">
       <SettlementStep checkout={checkout} chain={chain} />
@@ -498,13 +506,19 @@ function SettlementStep({
   );
 }
 
-function pipelineEvidence(
-  purchase: Purchase | undefined,
-  history: readonly Tx[],
-) {
+function pipelineEvidence(purchase: Purchase | undefined, proof: Proof | null) {
   const receipt = purchase?.proofOfPayment;
   const brief =
     purchase && 'action' in purchase.result ? purchase.result : undefined;
+  const recorded =
+    receipt &&
+    brief &&
+    proof?.executions?.find(
+      (execution) =>
+        execution.paymentTx.toLowerCase() === receipt.txHash.toLowerCase() &&
+        execution.thesisHash?.toLowerCase() === brief.thesisHash.toLowerCase(),
+    );
+  const history = proof?.transactionHistory ?? [];
   const related = (kind: string, source?: string) =>
     source
       ? history.find(
@@ -517,7 +531,7 @@ function pipelineEvidence(
     receipt?.chainId === 1301
       ? related('tidepoolSweep', receipt.txHash)
       : undefined;
-  const commitHash = brief?.commitment?.txHash;
+  const commitHash = recorded?.commitment?.hash ?? brief?.commitment?.txHash;
   const commit = commitHash
     ? history.find(
         (tx) =>
@@ -531,6 +545,7 @@ function pipelineEvidence(
       ? history.find(
           (tx) =>
             tx.kind === 'rebalance' &&
+            tx.network === commit.network &&
             tx.epoch === commit.epoch &&
             tx.block &&
             (BigInt(tx.block) > BigInt(commit.block ?? 0) ||
@@ -544,10 +559,23 @@ function pipelineEvidence(
       'reactiveCallback',
       sweep?.hash ?? (receipt?.chainId === 84532 ? receipt.txHash : undefined),
     );
-  return { sweep, commitHash, rebalance, callback };
+  return {
+    sweep: recorded?.payout?.receipt ?? sweep,
+    commitHash,
+    rebalance: recorded?.rebalance ?? rebalance,
+    callback: recorded?.callback ?? callback,
+  };
 }
 
-function PurchaseResearch({ purchase }: { purchase: Purchase }) {
+function PurchaseResearch({
+  purchase,
+  rebalance,
+  proof,
+}: {
+  purchase: Purchase;
+  rebalance: Tx | undefined;
+  proof: Proof | null;
+}) {
   const { result } = purchase;
   const brief = 'action' in result ? result : undefined;
   return (
@@ -565,13 +593,47 @@ function PurchaseResearch({ purchase }: { purchase: Purchase }) {
       )}
       {brief && (
         <>
+          <div className="panel-body">
+            <strong>Treasury decision</strong>
+            {brief.action === 'HOLD' ? (
+              <p>
+                Hermit chose to keep its existing allocations. See the
+                position-by-position rationale below.
+              </p>
+            ) : brief.action === 'PAUSE_OFF_HOURS' ? (
+              <p>Hermit deferred weight changes until regular market hours.</p>
+            ) : rebalance ? (
+              <p>
+                Rebalance recorded
+                {rebalance.block && (
+                  <>
+                    {' '}
+                    at Base Sepolia block{' '}
+                    <span className="mono">{rebalance.block}</span>
+                  </>
+                )}
+                {' · '}
+                <TxLink tx={rebalance} />
+              </p>
+            ) : (
+              <p>
+                Hermit proposed new weights. The rebalance receipt is pending or
+                unavailable.
+              </p>
+            )}
+          </div>
+          {brief.action === 'UPDATE_WEIGHTS' && rebalance && (
+            <TreasuryFills rebalance={rebalance} proof={proof} />
+          )}
           <ul className="allocations">
             {brief.allocations.map((item) => (
               <li key={item.ticker}>
                 <div>
                   <strong>{item.ticker}</strong>
                   <StancePill stance={item.stance} />
-                  <span className="mono">{weight(item.weightBps)}</span>
+                  {brief.action === 'UPDATE_WEIGHTS' && (
+                    <span className="mono">{weight(item.weightBps)}</span>
+                  )}
                 </div>
                 <p>{item.rationale}</p>
                 <div className="sources">
@@ -598,5 +660,59 @@ function PurchaseResearch({ purchase }: { purchase: Purchase }) {
         }
       />
     </>
+  );
+}
+
+function TreasuryFills({
+  rebalance,
+  proof,
+}: {
+  rebalance: Tx;
+  proof: Proof | null;
+}) {
+  const rows = (proof?.transactionHistory ?? []).flatMap((entry) => {
+    const trade = entry.trade;
+    if (
+      entry.kind !== 'trade' ||
+      !trade ||
+      entry.network !== rebalance.network ||
+      entry.hash.toLowerCase() !== rebalance.hash.toLowerCase()
+    )
+      return [];
+
+    const position = proof?.treasury?.positions.find(
+      ({ address }) => address.toLowerCase() === trade.asset.toLowerCase(),
+    );
+    return [
+      {
+        key: `${entry.hash}-${entry.logIndex}`,
+        cells: [
+          position?.ticker ?? (
+            <HashLink
+              key="asset"
+              value={trade.asset}
+              chain={84532}
+              type="address"
+            />
+          ),
+          trade.side === 'buy' ? 'Bought' : 'Sold',
+          formatUnits(BigInt(trade.rawTokens), 18),
+          formatUnits(BigInt(trade.rawUsdc), 6),
+        ],
+      },
+    ];
+  });
+  return (
+    <DataTable
+      label="Indexed fills for this rebalance"
+      columns={[
+        { label: 'Asset' },
+        { label: 'Side' },
+        { label: 'Tokens', numeric: true },
+        { label: 'USDC', numeric: true },
+      ]}
+      rows={rows}
+      empty="Trade fills are unavailable for this rebalance."
+    />
   );
 }

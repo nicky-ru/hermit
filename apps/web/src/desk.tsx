@@ -451,6 +451,10 @@ function TrackRecord({ proof }: { proof: Proof }) {
   const grades = proof.grades;
   return (
     <>
+      <p className="panel-foot">
+        Call grades use Base Mainnet price marks. Treasury P&amp;L above uses
+        indexed trades and accounting history.
+      </p>
       <DataTable
         label="Committed call history"
         columns={[
