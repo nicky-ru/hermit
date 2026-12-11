@@ -382,6 +382,13 @@ it('challenges on both rails, validates retry ownership, and hosts confirmed pay
     const path = '/x402/signal/TEST';
     const challengeResponse = await fetch(origin + path);
     expect(challengeResponse.status).toBe(402);
+    expect(challengeResponse.headers.get('Link')).toContain(
+      '</discovery/resources>',
+    );
+    for (const route of ['/.well-known/x402', '/openapi.json', '/llms.txt']) {
+      expect((await fetch(origin + route)).status).toBe(200);
+    }
+
     const challenge = decodePaymentRequiredHeader(
       challengeResponse.headers.get('PAYMENT-REQUIRED') ?? '',
     );

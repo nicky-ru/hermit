@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ERC8004_REPUTATION, paidResearch } from '@hermit/base-stocks/erc8004';
+import {
+  discoveryPaths,
+  ERC8004_REPUTATION,
+  paidResearch,
+} from '@hermit/base-stocks/erc8004';
 import {
   decodePaymentSignatureHeader,
   encodePaymentRequiredHeader,
@@ -23,6 +27,10 @@ import {
   retryKeySchema,
   type Service,
 } from './checkout.js';
+import {
+  discoveryDocuments,
+  discoveryLinkHeader,
+} from './discovery-documents.js';
 import type { makeFeedbackSender } from './feedback.js';
 import {
   feedbackDocument,
@@ -143,6 +151,7 @@ export async function createApp(deps: {
       throw new ApiError(405, 'Use GET for paid research');
     const retry = retryKeySchema.safeParse(req.get(retryHeader));
     const challenge = await describe(checkout);
+    res.set('Link', discoveryLinkHeader);
     const header = req.get('PAYMENT-SIGNATURE');
     if (header && deps.writesEnabled !== false) {
       let payload: PaymentPayload | undefined;
@@ -305,7 +314,12 @@ export async function createApp(deps: {
   app.get('/.well-known/agent-registration.json', (_req, res) =>
     res.json(registrationDocument(publicUrl, metadataUrl, agentId, basket)),
   );
-  app.get('/discovery/resources', async (_req, res) => {
+  for (const document of discoveryDocuments(publicUrl, basket)) {
+    app.get(document.path, (_req, res) =>
+      res.type(document.type).send(document.body),
+    );
+  }
+  app.get(discoveryPaths.resources, async (_req, res) => {
     const items = await Promise.all(
       [brief, ...basket.map(signalPath)].map(async (checkout) => {
         const { resource, accepts } = await describe(checkout);
@@ -325,7 +339,7 @@ export async function createApp(deps: {
         };
       }),
     );
-    res.json({ x402Version: 2, items });
+    res.set('Link', discoveryLinkHeader).json({ x402Version: 2, items });
   });
   app.get('/api/proof', async (_req, res) => {
     const [proof, registry, executions] = await Promise.all([
