@@ -69,6 +69,21 @@ export interface Tx {
   logIndex?: number;
   sourceTxHash?: Hex;
   netFundingUsdc?: string;
+  trade?: {
+    asset: Hex;
+    side: 'buy' | 'sell';
+    rawTokens: string;
+    rawUsdc: string;
+  };
+}
+
+export interface CheckoutExecutionEvidence {
+  paymentTx: Hex;
+  thesisHash?: Hex;
+  payout?: { receipt: Tx };
+  commitment?: Tx;
+  callback?: Tx;
+  rebalance?: Tx;
 }
 
 export interface Grade {
@@ -127,6 +142,7 @@ export interface Proof {
     hitRate: number;
   }[];
   transactionHistory: readonly Tx[];
+  executions?: readonly CheckoutExecutionEvidence[];
   identity: {
     registrations: readonly { agentId: number }[];
     onchain: {

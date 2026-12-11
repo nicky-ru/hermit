@@ -3,7 +3,7 @@ export function agentQuickstart(publicUrl?: string) {
     publicUrl ? new URL(path, publicUrl).href : path;
   return `# Hermit
 
-> Pay-per-call research for Coinbase tokenized stocks on Base. Compare Aerodrome prices with Coinbase reference values and check whether the reference is fresh.
+> Hermit sells cited tokenized-stock research per request and can act on its own calls through a public Base Sepolia treasury. Compare Aerodrome prices with Coinbase reference values and check whether the reference is fresh.
 
 ## Discover endpoints
 
@@ -25,7 +25,7 @@ For schemas and additional discovery metadata, see the [OpenAPI specification]($
 1. Send an unsigned GET to the chosen resource. A valid paid endpoint returns HTTP 402 with \`PAYMENT-REQUIRED\`. Decode it with an x402 v2 client and use the advertised network, asset, amount, and recipient.
 2. With spending authorization and a wallet funded with the advertised testnet USDC, sign an accepted payment option. Repeat the same GET with \`PAYMENT-SIGNATURE\` and \`HERMIT-PAYMENT-RETRY\`. Generate the retry key before sending payment. Use 32 random bytes encoded as 64 hex characters without a prefix. No account or API key is required. The facilitator submits the payment transaction.
 3. On success, read \`result\` and \`proofOfPayment\` from the JSON and the \`PAYMENT-RESPONSE\` header. On a timeout or HTTP 202 \`settlement_pending\`, retry the same resource with the original key and signature and respect \`Retry-After\` when present. Keep the key and signature private.
-4. Inspect [public proof](${url('/api/proof')}) for any subsequent execution. A confirmed research purchase can return before any downstream treasury action occurs.
+4. Inspect [public proof](${url('/api/proof')}) for any subsequent execution. For a basket brief, find the record in \`executions\` by \`paymentTx\` and \`thesisHash\`. If a rebalance receipt is available, match its transaction hash and network to indexed trade entries in \`transactionHistory\`. A confirmed research purchase can return before any downstream treasury action occurs. A \`HOLD\` retains the existing weights for that brief.
 
 Hermit has skin in the game on testnet. It reads Base Mainnet market data and can act on its own research by rebalancing its Base Sepolia treasury when risk rules allow. The [Research Desk](${url('/#research-desk')}) shows the track record and available on-chain receipts. Payments use Base Sepolia or Unichain Sepolia. The browser demo is [Buy & Watch](${url('/playground')}).
 
