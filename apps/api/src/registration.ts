@@ -1,5 +1,6 @@
 import {
   agentRegistration,
+  ERC8004_IDENTITY,
   ERC8004_REPUTATION,
   reputationRegistryAbi,
 } from '@hermit/base-stocks/erc8004';
@@ -19,9 +20,10 @@ export function registrationDocument(
   publicUrl: string,
   metadataUrl: string,
   agentId?: string,
+  basket?: readonly string[],
 ) {
   return {
-    ...agentRegistration(publicUrl, agentId),
+    ...agentRegistration(publicUrl, agentId, basket),
     image: new URL('/.well-known/hermit.svg', metadataUrl).href,
   };
 }
@@ -34,9 +36,7 @@ export function feedbackDocument(
 ) {
   const chainId = purchase.settlement.network.split(':')[1];
   return {
-    agentRegistry:
-      agentRegistration(new URL(endpoint).origin, agentId).registrations[0]
-        ?.agentRegistry ?? null,
+    agentRegistry: `eip155:84532:${ERC8004_IDENTITY}`,
     agentId: Number(agentId),
     clientAddress: `eip155:84532:${purchase.fromAddress}`,
     createdAt: purchase.receivedAt,

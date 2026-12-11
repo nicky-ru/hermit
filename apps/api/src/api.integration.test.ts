@@ -391,6 +391,32 @@ it('challenges on both rails, validates retry ownership, and hosts confirmed pay
       [baseNetwork, '50000'],
       [unichainNetwork, '50000'],
     ]);
+    const [registration, discovery] = await Promise.all([
+      fetch(`${origin}/.well-known/agent-registration.json`).then((res) =>
+        res.json(),
+      ),
+      fetch(`${origin}/discovery/resources`).then((res) => res.json()),
+    ]);
+    expect(discovery.items).toContainEqual(
+      expect.objectContaining({
+        resource: challenge.resource.url,
+        description: challenge.resource.description,
+        accepts: challenge.accepts,
+        metadata: expect.objectContaining({
+          method: 'GET',
+          tier: 'signal',
+          ticker: 'TEST',
+        }),
+      }),
+    );
+    const paidServices = registration.services.filter(
+      (service: { x402Support: boolean }) => service.x402Support,
+    );
+    expect(
+      paidServices.map((service: { endpoint: string }) => service.endpoint),
+    ).toEqual(
+      discovery.items.map((item: { resource: string }) => item.resource),
+    );
     const payload = await client.createPaymentPayload(challenge);
     const payment = encodePaymentSignatureHeader(payload);
     const retry = 'ab'.repeat(32);
