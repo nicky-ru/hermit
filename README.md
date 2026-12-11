@@ -142,3 +142,50 @@ Programmatic x402 clients can opt into recovery by sending their own `HERMIT-PAY
 ### Discovering services
 
 Start at `/llms.txt` for the agent guide, `/.well-known/x402` for the paid-service manifest, or `/openapi.json` for the HTTP contract. Hermit's ERC-8004 registration at `/.well-known/agent-registration.json` links to all three and to the paid resource catalog. Fetch `GET /discovery/resources` for callable paid URLs and current x402 payment terms. The catalog lists the basket brief and each supported ticker signal with its HTTP method, capabilities, accepted chains, and amounts. `GET /api/proof` provides public evidence without a payment. For a confirmed purchase, `POST /api/feedback/payload` accepts `chainId`, `txHash`, and a rating `value` from 0 to 100 and returns ERC-8004 feedback metadata.
+
+
+### Reading a spread and an allocation
+
+The spread in basis points is `round((Aerodrome spot / Coinbase NAV − 1) × 10,000)`.
+A negative spread is a discount to the published NAV. A positive spread is a premium. With fresh evidence, the default market-open bands classify a discount of at least 50 bps as OVERWEIGHT and a premium of at least 25 bps as AVOID. For example, a 30 bps discount is NEUTRAL. The legacy directional label follows the sign of the discount or premium. The stance follows the policy thresholds. Closed markets use the configured off-hours bands and pause commitments by default.
+
+A brief separates the ticker stances from treasury action. HOLD and PAUSE submit no allocation change. Proposed weights appear only on UPDATE_WEIGHTS. The NAV and spot times identify the prices compared. The validity deadline uses the configured NAV and spot age limits and is separate from the x402 authorization expiry.
+
+### Evidence sources and trade drafts
+
+The maintenance worker collects independent observations in five-minute buckets.
+Raw samples are public after 24 hours within the 30-day retention window. Read them at `GET /api/research/history/{ticker}`.
+Use the returned `nextFrom` as the `from` query parameter to continue. The proof
+view shows independent spread outcomes separately from committed-call returns.
+Apply ledger migrations before starting the updated Postgres worker.
+
+Set the Massive key and enable each feed only after confirming the account's
+entitlements for paid output. Set the SEC user agent to enable public issuer
+filings. The production weight proposer continues to use the configured LLM.
+The worker records deterministic targets in shadow mode for review.
+
+Send an unsigned `POST /x402/trade-draft` with the body described by OpenAPI for
+payment terms. Use the same body and retry key when recovering a purchase.
+A trade draft includes an execution-chain deadline and Base pool provenance.
+Verify current wallet balances, allowances, and route conditions before signing.
+
+
+### Treasury evidence and outcomes
+
+A paid brief includes a block-pinned Base Sepolia treasury snapshot and the
+reason for its allocation action. The snapshot records testnet cash and
+mirrored holdings at preparation. The public `GET /api/treasury/outcomes/{thesisHash}`
+links the action to its verified commitment and fills as indexing progresses.
+The original paid evidence remains pinned to the purchase.
+
+The outcomes endpoint grades treasury-wide NAV after the first verified fill,
+using 1h, 4h, and 24h marks and subtracting net external flows. The worker
+records block-pinned marks in five-minute buckets. Windows require entry and
+end marks and reconciled balances across the interval. Touching the same
+treasury in another window can affect both results. Proposed-allocation
+grades and independent spread outcomes are separate. Set
+`BASE_PROOF_START_BLOCK` to the start of the treasury history when starting a
+full backfill.
+
+The public proof includes tool counts and categories. The paid brief includes
+fresh citations. The private ledger retains the detailed investigation trace.

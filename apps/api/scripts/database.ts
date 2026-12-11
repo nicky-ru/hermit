@@ -40,6 +40,24 @@ const tables = [
     key: ['payment_id'],
     rowid: true,
   },
+  {
+    name: 'research_observations',
+    columns: ['ticker', 'bucket', 'observed_at', 'data'],
+    key: ['ticker', 'bucket'],
+    optional: true,
+  },
+  {
+    name: 'research_summaries',
+    columns: ['ticker', 'bucket', 'data'],
+    key: ['ticker'],
+    optional: true,
+  },
+  {
+    name: 'treasury_valuations',
+    columns: ['treasury', 'bucket', 'observed_at', 'data'],
+    key: ['treasury', 'bucket'],
+    optional: true,
+  },
   { name: 'cursors', columns: ['name', 'next_block'], key: ['name'] },
   {
     name: 'feedback_metadata',

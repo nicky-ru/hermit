@@ -1,26 +1,34 @@
 import { useState } from 'react';
-import { formatUnits } from 'viem';
 import {
   ActionPill,
   CitationTable,
   HashLink,
   ObservedAt,
+  ResearchHistory,
   SourceLink,
   StancePill,
-  TraceList,
+  ToolSummaryTable,
   TxLink,
   weight,
 } from './evidence.js';
+import { dollars, safeUrl, time } from './format.js';
 import type {
+  Assessment,
+  Brief,
   CheckoutState,
   FeedbackState,
+  Hex,
+  MarketContext,
   Order,
+  Payee,
   Proof,
   Purchase,
   Rail,
+  TreasuryOutcome,
   Tx,
 } from './model.js';
-import { Button, DataTable, Panel, StatusPill } from './ui/index.js';
+import { TreasuryResult, TreasurySnapshot } from './treasury-evidence.js';
+import { Button, Panel, StatusPill } from './ui/index.js';
 
 const rails: Record<Rail, string> = {
   'unichain-sepolia': 'Unichain Sepolia',
@@ -36,6 +44,9 @@ export function Playground({
   onReset,
   feedback,
   onFeedback,
+  payee,
+  onReloadPayee,
+  outcome,
 }: {
   proof: Proof | null;
   order: Order;
@@ -45,9 +56,11 @@ export function Playground({
   onReset: () => void;
   feedback: FeedbackState;
   onFeedback: (value: number) => void;
+  payee: Payee | null | undefined;
+  onReloadPayee?: () => void;
+  outcome?: TreasuryOutcome | null | undefined;
 }) {
   const result = checkout.status === 'paid' ? checkout.purchase : undefined;
-  const evidence = pipelineEvidence(result, proof);
   const locked =
     checkout.status === 'sending' ||
     checkout.status === 'pending' ||
@@ -169,6 +182,22 @@ export function Playground({
                 <dt>Rail</dt>
                 <dd>{rails[order.chain]}</dd>
               </div>
+              <div>
+                <dt>Payee</dt>
+                <dd>
+                  {payee ? (
+                    <HashLink
+                      value={payee.address}
+                      chain={payee.chainId}
+                      type="address"
+                    />
+                  ) : payee === null ? (
+                    <Button onClick={onReloadPayee}>Retry payment terms</Button>
+                  ) : (
+                    'Loading payment terms…'
+                  )}
+                </dd>
+              </div>
             </dl>
             {checkout.status === 'paid' ? (
               <Button onClick={onReset}>Start a new purchase</Button>
@@ -177,6 +206,7 @@ export function Playground({
                 variant="primary"
                 disabled={
                   checkout.status === 'sending' ||
+                  (!locked && !payee) ||
                   (order.tier === 'signal' && !order.ticker)
                 }
                 onClick={onBuy}
@@ -219,15 +249,15 @@ export function Playground({
           <Pipeline
             checkout={checkout}
             chain={order.chain}
-            evidence={evidence}
+            proof={proof}
+            outcome={outcome}
           />
         </Panel>
       </div>
       {result ? (
         <PurchaseResult
           purchase={result}
-          rebalance={evidence.rebalance}
-          proof={proof}
+          outcome={outcome}
           feedback={feedback}
           canRate={Boolean(proof?.identity.onchain)}
           onFeedback={onFeedback}
@@ -246,15 +276,13 @@ export function Playground({
 
 function PurchaseResult({
   purchase: result,
-  rebalance,
-  proof,
+  outcome,
   feedback,
   canRate,
   onFeedback,
 }: {
   purchase: Purchase;
-  rebalance: Tx | undefined;
-  proof: Proof | null;
+  outcome?: TreasuryOutcome | null | undefined;
   feedback: FeedbackState;
   canRate: boolean;
   onFeedback: (value: number) => void;
@@ -277,11 +305,7 @@ function PurchaseResult({
         }
         accent
       >
-        <PurchaseResearch
-          purchase={result}
-          rebalance={rebalance}
-          proof={proof}
-        />
+        <PurchaseResearch purchase={result} outcome={outcome} />
       </Panel>
       <div className="receipt-stack">
         <Panel
@@ -377,19 +401,67 @@ function PurchaseResult({
   );
 }
 
+function CommitmentStatus({
+  hash,
+  brief,
+  hasReceipt,
+  expired,
+}: {
+  hash: Hex | null | undefined;
+  brief: Brief | undefined;
+  hasReceipt: boolean;
+  expired: boolean;
+}) {
+  if (hash) return <StatusPill tone="pos">Committed</StatusPill>;
+  if (!brief)
+    return (
+      <StatusPill>
+        {hasReceipt ? 'Signal only' : 'Awaiting research'}
+      </StatusPill>
+    );
+  if (brief.action !== 'UPDATE_WEIGHTS')
+    return <ActionPill action={brief.action} />;
+  return (
+    <StatusPill tone="warn">
+      {expired || brief.commitment?.status === 'expired'
+        ? 'Expired'
+        : 'Pending'}
+    </StatusPill>
+  );
+}
+
 function Pipeline({
   checkout,
   chain,
-  evidence: { sweep, commitHash, rebalance, callback },
+  proof,
+  outcome,
 }: {
   checkout: CheckoutState;
   chain: Rail;
-  evidence: ReturnType<typeof pipelineEvidence>;
+  proof: Proof | null;
+  outcome?: TreasuryOutcome | null | undefined;
 }) {
   const confirmed = checkout.status === 'paid' ? checkout.purchase : undefined;
   const receipt = confirmed?.proofOfPayment;
   const brief =
     confirmed && 'action' in confirmed.result ? confirmed.result : undefined;
+  const { sweep, callback, commitHash } = pipelineEvidence(
+    confirmed,
+    proof,
+    outcome,
+  );
+  const fillTx = outcome?.fills[0]?.txHash ?? outcome?.rebalance?.txHash;
+  const rebalanceLabel = outcome?.fills.length
+    ? 'Verified fills'
+    : outcome?.status === 'zero_swap_rebalance'
+      ? 'Zero swaps'
+      : outcome?.status === 'expired'
+        ? 'Expired'
+        : outcome?.status === 'indexing'
+          ? 'Indexing'
+          : brief?.action === 'UPDATE_WEIGHTS'
+            ? 'Awaiting verified fills'
+            : 'No execution observed';
   return (
     <ol className="pipeline">
       <SettlementStep checkout={checkout} chain={chain} />
@@ -397,27 +469,22 @@ function Pipeline({
       <li>
         <div>
           <strong>Weights commitment</strong>
-          {commitHash ? (
-            <StatusPill tone="pos">Committed</StatusPill>
-          ) : brief && brief.action !== 'UPDATE_WEIGHTS' ? (
-            <ActionPill action={brief.action} />
-          ) : (
-            <StatusPill tone={brief ? 'warn' : 'neutral'}>
-              {brief
-                ? 'Pending'
-                : receipt
-                  ? 'Signal only'
-                  : 'Awaiting research'}
-            </StatusPill>
-          )}
+          <CommitmentStatus
+            hash={commitHash}
+            brief={brief}
+            hasReceipt={!!receipt}
+            expired={outcome?.status === 'expired'}
+          />
         </div>
         {commitHash && <HashLink value={commitHash} chain={84532} />}
       </li>
       <li>
         <div>
           <strong>Treasury rebalance</strong>
-          <StatusPill tone={rebalance ? 'pos' : receipt ? 'warn' : 'neutral'}>
-            {rebalance ? 'Epoch executed' : 'No execution observed'}
+          <StatusPill
+            tone={outcome?.fills.length ? 'pos' : receipt ? 'warn' : 'neutral'}
+          >
+            {rebalanceLabel}
           </StatusPill>
         </div>
         {callback && (
@@ -425,12 +492,9 @@ function Pipeline({
             Lasna callback <TxLink tx={callback} />
           </span>
         )}
-        {rebalance && (
+        {fillTx && (
           <span className="pipeline-link">
-            Base execution for epoch{' '}
-            <span className="mono">{rebalance.epoch}</span>{' '}
-            <TxLink tx={rebalance} />
-            {Number(rebalance.swapsCount) > 0 && <> · Holdings updated</>}
+            Base execution <HashLink value={fillTx} chain={84532} />
           </span>
         )}
       </li>
@@ -506,7 +570,11 @@ function SettlementStep({
   );
 }
 
-function pipelineEvidence(purchase: Purchase | undefined, proof: Proof | null) {
+function pipelineEvidence(
+  purchase: Purchase | undefined,
+  proof: Proof | null,
+  outcome: TreasuryOutcome | null | undefined,
+) {
   const receipt = purchase?.proofOfPayment;
   const brief =
     purchase && 'action' in purchase.result ? purchase.result : undefined;
@@ -518,10 +586,9 @@ function pipelineEvidence(purchase: Purchase | undefined, proof: Proof | null) {
         execution.paymentTx.toLowerCase() === receipt.txHash.toLowerCase() &&
         execution.thesisHash?.toLowerCase() === brief.thesisHash.toLowerCase(),
     );
-  const history = proof?.transactionHistory ?? [];
   const related = (kind: string, source?: string) =>
     source
-      ? history.find(
+      ? proof?.transactionHistory.find(
           (tx) =>
             tx.kind === kind &&
             tx.sourceTxHash?.toLowerCase() === source.toLowerCase(),
@@ -529,190 +596,296 @@ function pipelineEvidence(purchase: Purchase | undefined, proof: Proof | null) {
       : undefined;
   const sweep =
     receipt?.chainId === 1301
-      ? related('tidepoolSweep', receipt.txHash)
+      ? (recorded?.payout?.receipt ?? related('tidepoolSweep', receipt.txHash))
       : undefined;
-  const commitHash = recorded?.commitment?.hash ?? brief?.commitment?.txHash;
-  const commit = commitHash
-    ? history.find(
-        (tx) =>
-          tx.kind === 'weightsCommitted' &&
-          tx.epoch &&
-          tx.hash.toLowerCase() === commitHash.toLowerCase(),
-      )
-    : undefined;
-  const rebalance =
-    commit?.epoch && commit.block
-      ? history.find(
-          (tx) =>
-            tx.kind === 'rebalance' &&
-            tx.network === commit.network &&
-            tx.epoch === commit.epoch &&
-            tx.block &&
-            (BigInt(tx.block) > BigInt(commit.block ?? 0) ||
-              (tx.block === commit.block &&
-                (tx.logIndex ?? -1) > (commit.logIndex ?? Infinity))),
-        )
-      : undefined;
-  const callback =
-    related('reactiveCallback', commitHash ?? undefined) ??
-    related(
-      'reactiveCallback',
-      sweep?.hash ?? (receipt?.chainId === 84532 ? receipt.txHash : undefined),
-    );
+  const commitHash =
+    outcome?.commitment?.txHash ??
+    recorded?.commitment?.hash ??
+    brief?.commitment?.txHash;
   return {
-    sweep: recorded?.payout?.receipt ?? sweep,
+    sweep,
     commitHash,
-    rebalance: recorded?.rebalance ?? rebalance,
-    callback: recorded?.callback ?? callback,
+    callback:
+      recorded?.callback ??
+      related('reactiveCallback', commitHash ?? undefined) ??
+      related(
+        'reactiveCallback',
+        sweep?.hash ??
+          (receipt?.chainId === 84532 ? receipt.txHash : undefined),
+      ),
   };
+}
+
+function Observation({ assessment }: { assessment: Assessment }) {
+  const { navObservedAt, spotObservedAt, spotMinusNavMs, spotBlockNumber } =
+    assessment;
+  const difference =
+    spotMinusNavMs === null ? null : Math.abs(spotMinusNavMs) / 60_000;
+  const older = (spotMinusNavMs ?? 0) > 0 ? 'NAV' : 'Spot';
+  return (
+    <>
+      {assessment.comparison === 'point_in_time' && (
+        <p>Point-in-time comparison</p>
+      )}
+      {assessment.comparison === 'persistent' &&
+        assessment.persistentSince &&
+        spotObservedAt && (
+          <p>
+            Persistent across samples from{' '}
+            <span className="mono">
+              {time(assessment.persistentSince)} to {time(spotObservedAt)}
+            </span>
+          </p>
+        )}
+      <p className="mono">
+        {navObservedAt && (
+          <span>
+            Coinbase NAV {time(navObservedAt)}
+            {assessment.navBlockNumber &&
+              ` · Block ${assessment.navBlockNumber}`}{' '}
+            ·{' '}
+          </span>
+        )}
+        {spotObservedAt && (
+          <span>
+            Aerodrome spot {time(spotObservedAt)}
+            {spotBlockNumber && ` · Base block ${spotBlockNumber}`}
+          </span>
+        )}
+      </p>
+      {difference !== null && (
+        <p className={difference >= 20 ? 'mono signal-warn' : 'mono'}>
+          {difference > 0
+            ? `${older} ${Number(difference.toFixed(1))} min older`
+            : 'Observation times match'}
+        </p>
+      )}
+    </>
+  );
+}
+
+function SupplementalEvidence({ rows }: { rows: readonly MarketContext[] }) {
+  return (
+    <ul className="allocations">
+      {rows.map(({ ticker, equity, earnings, filings }) => (
+        <li key={ticker}>
+          <strong>{ticker}</strong>
+          {equity.data &&
+          equity.midpointUsd !== undefined &&
+          equity.tokenEquivalentUsd !== undefined ? (
+            <p className="mono">
+              <a href={safeUrl(equity.data.sourceUrl)}>
+                Underlying midpoint {dollars(equity.midpointUsd)} ↗
+              </a>
+              {' · '}
+              <a href={safeUrl(equity.multiplierSourceUrl ?? '')}>
+                Multiplier-adjusted {dollars(equity.tokenEquivalentUsd)} ↗
+              </a>
+              {' · '}
+              {time(equity.data.observedAt)} ·{' '}
+              {equity.session === 'regular'
+                ? 'Regular session'
+                : 'Outside regular session'}
+              {!equity.fresh && ' · Stale'}
+            </p>
+          ) : (
+            <p>
+              Underlying equity quote{' '}
+              {equity.status === 'not_configured'
+                ? 'not configured'
+                : 'unavailable'}
+            </p>
+          )}
+          {earnings.data?.map(({ date, status, sourceUrl }) => (
+            <p key={date}>
+              Earnings ·{' '}
+              <a className="mono" href={safeUrl(sourceUrl)}>
+                {date} · {status} ↗
+              </a>
+            </p>
+          ))}
+          {earnings.status !== 'available' && (
+            <p>
+              Earnings source{' '}
+              {earnings.status === 'not_configured'
+                ? 'not configured'
+                : 'unavailable'}
+            </p>
+          )}
+          {filings.data?.map(({ form, observedAt, sourceUrl }) => (
+            <p key={sourceUrl}>
+              Issuer filing ·{' '}
+              <a href={safeUrl(sourceUrl)}>
+                {form} · <span className="mono">{time(observedAt)}</span> ↗
+              </a>
+            </p>
+          ))}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function PurchaseResearch({
   purchase,
-  rebalance,
-  proof,
+  outcome,
 }: {
   purchase: Purchase;
-  rebalance: Tx | undefined;
-  proof: Proof | null;
+  outcome?: TreasuryOutcome | null | undefined;
 }) {
   const { result } = purchase;
   const brief = 'action' in result ? result : undefined;
+  const proposed = brief?.action === 'UPDATE_WEIGHTS';
+  const rows = brief?.assessments ?? (proposed ? brief?.allocations : []);
   return (
     <>
       <div className="panel-foot">
         <ObservedAt at={result.observedAt} />
-        <span className="mono">
-          Base Mainnet block {result.mainnetBlockNumber}
-        </span>
+        {result.validUntil && (
+          <span className="mono">
+            Evidence valid until {time(result.validUntil)}
+          </span>
+        )}
       </div>
       {result.blockers.length > 0 && (
         <p className="panel-body signal-warn">
           Strategy gates · {result.blockers.join(' · ')}
         </p>
       )}
+      {'assessment' in result && result.assessment && (
+        <div className="panel-body">
+          <p>
+            <StancePill stance={result.assessment.stance} />{' '}
+            {result.assessment.rationale}
+          </p>
+          <Observation assessment={result.assessment} />
+        </div>
+      )}
       {brief && (
         <>
-          <div className="panel-body">
-            <strong>Treasury decision</strong>
-            {brief.action === 'HOLD' ? (
-              <p>
-                Hermit chose to keep its existing allocations. See the
-                position-by-position rationale below.
-              </p>
-            ) : brief.action === 'PAUSE_OFF_HOURS' ? (
-              <p>Hermit deferred weight changes until regular market hours.</p>
-            ) : rebalance ? (
-              <p>
-                Rebalance recorded
-                {rebalance.block && (
-                  <>
-                    {' '}
-                    at Base Sepolia block{' '}
-                    <span className="mono">{rebalance.block}</span>
-                  </>
-                )}
-                {' · '}
-                <TxLink tx={rebalance} />
-              </p>
-            ) : (
-              <p>
-                Hermit proposed new weights. The rebalance receipt is pending or
-                unavailable.
-              </p>
-            )}
-          </div>
-          {brief.action === 'UPDATE_WEIGHTS' && rebalance && (
-            <TreasuryFills rebalance={rebalance} proof={proof} />
-          )}
-          <ul className="allocations">
-            {brief.allocations.map((item) => (
-              <li key={item.ticker}>
-                <div>
-                  <strong>{item.ticker}</strong>
-                  <StancePill stance={item.stance} />
-                  {brief.action === 'UPDATE_WEIGHTS' && (
-                    <span className="mono">{weight(item.weightBps)}</span>
-                  )}
-                </div>
-                <p>{item.rationale}</p>
-                <div className="sources">
-                  {item.evidenceIds.flatMap((id) => {
-                    const cite = brief.citations[id];
-                    return cite ? [<SourceLink key={id} cite={cite} />] : [];
-                  })}
-                </div>
-              </li>
-            ))}
-          </ul>
           <div className="panel-foot">
-            <span>Invalidation · {brief.invalidation}</span>
+            <strong>
+              {proposed
+                ? 'Proposed target weights'
+                : 'No allocation change submitted'}
+            </strong>
             <HashLink value={brief.thesisHash} />
           </div>
-          <TraceList trace={brief.toolTrace} />
+          {brief.actionReason && (
+            <p className="panel-body">{brief.actionReason.message}</p>
+          )}
+          {brief.treasuryAtDecision && (
+            <TreasurySnapshot snapshot={brief.treasuryAtDecision} />
+          )}
+          <TreasuryResult
+            outcome={outcome}
+            thesisHash={brief.thesisHash}
+            settledWithoutUpdate={!proposed}
+          />
+          {brief.coverage && (
+            <div className="panel-foot">
+              <span>
+                {brief.coverage.news === 'not_configured'
+                  ? 'News source not configured'
+                  : brief.coverage.news === 'unavailable'
+                    ? 'News source unavailable'
+                    : 'News source configured'}
+              </span>
+              <span>
+                {brief.coverage.independentGradedSamples
+                  ? `${brief.coverage.independentGradedSamples} independent graded observations`
+                  : brief.coverage.gradedSamples === null
+                    ? 'Graded history unavailable'
+                    : brief.coverage.gradedSamples === 0
+                      ? outcome?.sampleCount
+                        ? 'No prior research grades'
+                        : 'No graded history yet'
+                      : `${brief.coverage.gradedSamples} graded samples`}
+              </span>
+            </div>
+          )}
+          {rows && rows.length > 0 && (
+            <ul className="allocations">
+              {rows.map((item) => {
+                const target = proposed
+                  ? brief.allocations.find(
+                      ({ ticker }) => ticker === item.ticker,
+                    )
+                  : undefined;
+                return (
+                  <li key={item.ticker}>
+                    <div>
+                      <strong>{item.ticker}</strong>
+                      <StancePill stance={item.stance} />
+                      {target && (
+                        <span className="mono">{weight(target.weightBps)}</span>
+                      )}
+                    </div>
+                    <p className="mono">{item.rationale}</p>
+                    {'comparison' in item && <Observation assessment={item} />}
+                    <div className="sources">
+                      {item.evidenceIds.flatMap((id) => {
+                        const cite = brief.citations[id];
+                        return cite
+                          ? [<SourceLink key={id} cite={cite} />]
+                          : [];
+                      })}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {brief.assessments && (
+            <div className="panel-foot">
+              <span>Invalidation · {brief.invalidation}</span>
+            </div>
+          )}
+          {!!brief.researchHistory?.length && (
+            <ResearchHistory entries={brief.researchHistory} />
+          )}
+          {!!brief.marketContext?.length && (
+            <details className="panel-body">
+              <summary>Underlying equity and issuer evidence</summary>
+              <SupplementalEvidence rows={brief.marketContext} />
+              {brief.issuerMechanics && (
+                <p>
+                  <a href={safeUrl(brief.issuerMechanics.sourceUrl)}>
+                    {brief.issuerMechanics.policy} ↗
+                  </a>
+                  {brief.issuerMechanics.settlementTime === null &&
+                    ' Settlement timing is unavailable.'}
+                </p>
+              )}
+            </details>
+          )}
+          {!!brief.headlines?.length && (
+            <ul className="allocations">
+              {brief.headlines.map(
+                ({ ticker, title, sourceUrl, observedAt }) => (
+                  <li key={`${ticker}-${sourceUrl}`}>
+                    <a href={safeUrl(sourceUrl)}>
+                      {ticker} · {title} ↗
+                    </a>{' '}
+                    <ObservedAt at={observedAt} />
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+          <ToolSummaryTable rows={brief.toolSummary} />
         </>
       )}
       <CitationTable
         citations={
           'action' in result
-            ? Object.values(result.citations)
+            ? Object.entries(result.citations).map(([id, cite]) => ({
+                ...cite,
+                id,
+              }))
             : result.citations
         }
       />
     </>
-  );
-}
-
-function TreasuryFills({
-  rebalance,
-  proof,
-}: {
-  rebalance: Tx;
-  proof: Proof | null;
-}) {
-  const rows = (proof?.transactionHistory ?? []).flatMap((entry) => {
-    const trade = entry.trade;
-    if (
-      entry.kind !== 'trade' ||
-      !trade ||
-      entry.network !== rebalance.network ||
-      entry.hash.toLowerCase() !== rebalance.hash.toLowerCase()
-    )
-      return [];
-
-    const position = proof?.treasury?.positions.find(
-      ({ address }) => address.toLowerCase() === trade.asset.toLowerCase(),
-    );
-    return [
-      {
-        key: `${entry.hash}-${entry.logIndex}`,
-        cells: [
-          position?.ticker ?? (
-            <HashLink
-              key="asset"
-              value={trade.asset}
-              chain={84532}
-              type="address"
-            />
-          ),
-          trade.side === 'buy' ? 'Bought' : 'Sold',
-          formatUnits(BigInt(trade.rawTokens), 18),
-          formatUnits(BigInt(trade.rawUsdc), 6),
-        ],
-      },
-    ];
-  });
-  return (
-    <DataTable
-      label="Indexed fills for this rebalance"
-      columns={[
-        { label: 'Asset' },
-        { label: 'Side' },
-        { label: 'Tokens', numeric: true },
-        { label: 'USDC', numeric: true },
-      ]}
-      rows={rows}
-      empty="Trade fills are unavailable for this rebalance."
-    />
   );
 }

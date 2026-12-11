@@ -49,6 +49,14 @@
       "source": "/.well-known/hermit.svg",
       "destination": { "service": "web" }
     },
+    {
+      "source": "/api/research/history/:ticker",
+      "destination": { "service": "api" }
+    },
+    {
+      "source": "/api/treasury/outcomes/:thesisHash",
+      "destination": { "service": "api" }
+    },
     { "source": "/api/proof", "destination": { "service": "api" } },
     { "source": "/api/playground/buy", "destination": { "service": "api" } },
     { "source": "/api/feedback/payload", "destination": { "service": "api" } },
@@ -57,6 +65,7 @@
       "destination": { "service": "api" }
     },
     { "source": "/api/feedback/submit", "destination": { "service": "api" } },
+    { "source": "/x402/trade-draft", "destination": { "service": "api" } },
     { "source": "/x402/brief", "destination": { "service": "api" } },
     { "source": "/x402/signal/:ticker", "destination": { "service": "api" } },
     { "source": "/discovery/resources", "destination": { "service": "api" } }

@@ -4,14 +4,25 @@ import {
   auditJson,
   HashLink,
   ObservedAt,
+  ResearchHistory,
   SourceValue,
   StancePill,
-  TraceList,
+  ToolSummaryTable,
   TxLink,
   weight,
 } from './evidence.js';
-import { bps, dollars, percent, safeUrl, unavailable } from './format.js';
-import type { Proof } from './model.js';
+import {
+  bps,
+  dollars,
+  percent,
+  safeUrl,
+  shortHex,
+  time,
+  unavailable,
+} from './format.js';
+import { useTreasuryOutcome } from './live.js';
+import type { Proof, TreasuryOutcome } from './model.js';
+import { TreasuryResult } from './treasury-evidence.js';
 import { Button, DataTable, KpiCell, Panel, StatusPill } from './ui/index.js';
 
 const reasons: Readonly<Record<number, string>> = {
@@ -25,7 +36,13 @@ const reasons: Readonly<Record<number, string>> = {
   15: 'Below threshold',
 };
 
-export function Desk({ proof }: { proof: Proof }) {
+export function Desk({
+  proof,
+  fixtureOutcome,
+}: {
+  proof: Proof;
+  fixtureOutcome?: TreasuryOutcome;
+}) {
   const treasury = proof.treasury;
   const status = treasury?.canRebalance;
   const latest = proof.strip[0];
@@ -238,6 +255,17 @@ export function Desk({ proof }: { proof: Proof }) {
                   </StatusPill>
                 )}
               </span>
+              {status && (
+                <span className="mono">
+                  Deployable {status.deployableUsdc} testnet USDC
+                </span>
+              )}
+              {treasury?.reserve && (
+                <span className="mono">
+                  Reserve {weight(treasury.reserve.minCashReserveBps)} · floor{' '}
+                  {treasury.reserve.operatingFloorUsdc} USDC
+                </span>
+              )}
               {treasury && (
                 <HashLink
                   value={treasury.address}
@@ -253,7 +281,7 @@ export function Desk({ proof }: { proof: Proof }) {
               latestCall && <ActionPill action={latestCall.decision.action} />
             }
           >
-            <TraceList trace={proof.toolTrace} />
+            <ToolSummaryTable rows={proof.toolSummary} />
             {latestCall && (
               <div className="panel-foot">
                 <span>
@@ -290,7 +318,7 @@ export function Desk({ proof }: { proof: Proof }) {
           </Panel>
         </div>
       </div>
-      <Audit proof={proof} />
+      <Audit proof={proof} fixtureOutcome={fixtureOutcome} />
     </>
   );
 }
@@ -379,7 +407,13 @@ const tabs = [
   'StrategySpec & Fork Guide',
 ] as const;
 
-function Audit({ proof }: { proof: Proof }) {
+function Audit({
+  proof,
+  fixtureOutcome,
+}: {
+  proof: Proof;
+  fixtureOutcome?: TreasuryOutcome | undefined;
+}) {
   const [tab, setTab] = useState<(typeof tabs)[number]>(tabs[0]);
   return (
     <Panel title="Audit & blueprint" className="audit-panel" accent>
@@ -395,7 +429,12 @@ function Audit({ proof }: { proof: Proof }) {
           </Button>
         ))}
       </nav>
-      {tab === tabs[0] && <TrackRecord proof={proof} />}
+      {tab === tabs[0] && (
+        <>
+          <ResearchHistory entries={proof.researchHistory ?? []} />
+          <TrackRecord proof={proof} fixtureOutcome={fixtureOutcome} />
+        </>
+      )}
       {tab === tabs[1] && (
         <DataTable
           label="Tool attribution scoreboard"
@@ -446,9 +485,21 @@ function Audit({ proof }: { proof: Proof }) {
   );
 }
 
-function TrackRecord({ proof }: { proof: Proof }) {
+function TrackRecord({
+  proof,
+  fixtureOutcome,
+}: {
+  proof: Proof;
+  fixtureOutcome?: TreasuryOutcome | undefined;
+}) {
   const committed = proof.calls.filter((call) => call.commitTx);
   const grades = proof.grades;
+  const [selected, setSelected] = useState('');
+  const thesis =
+    committed.find(({ thesisHash }) => thesisHash === selected)?.thesisHash ??
+    committed[0]?.thesisHash;
+  const liveOutcome = useTreasuryOutcome(fixtureOutcome ? undefined : thesis);
+  const outcome = fixtureOutcome ?? liveOutcome;
   return (
     <>
       <p className="panel-foot">
@@ -483,8 +534,28 @@ function TrackRecord({ proof }: { proof: Proof }) {
         }))}
         empty="No committed calls recorded."
       />
+      {thesis && (
+        <>
+          <div className="panel-foot">
+            <label>
+              Treasury performance{' '}
+              <select
+                value={thesis}
+                onChange={(event) => setSelected(event.target.value)}
+              >
+                {committed.map(({ id, thesisHash, observedAt }) => (
+                  <option key={id} value={thesisHash}>
+                    {time(observedAt)} · {shortHex(thesisHash)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <TreasuryResult outcome={outcome} thesisHash={thesis} />
+        </>
+      )}
       <DataTable
-        label="Stage 4 outcome grades"
+        label="Proposed-allocation grades"
         columns={[
           { label: 'Ticker' },
           { label: 'Horizon', numeric: true },

@@ -3,6 +3,10 @@ import { type SQL, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import type { Hex } from 'viem';
+import type {
+  ResearchObservation,
+  ResearchSummary,
+} from './research-history.js';
 import {
   type CallSnapshot,
   type CheckoutExecution,
@@ -14,6 +18,7 @@ import {
   type Store,
   type TxRecord,
 } from './store.js';
+import type { TreasuryValuation } from './treasury-outcome.js';
 
 export function connectPostgres(connectionString: string) {
   return drizzle(
@@ -223,6 +228,14 @@ export async function openPostgres(
         sql`
       SELECT data FROM payments WHERE network = ${network} AND tx_hash = ${hash.toLowerCase()}`,
       ),
+    paymentForThesis(hash) {
+      return one<PaymentRecord>(
+        db,
+        sql`SELECT data FROM payments
+        WHERE lower(data::jsonb #>> '{call,thesisHash}') = ${hash.toLowerCase()}
+          AND data::jsonb #>> '{settlement,success}' = 'true' LIMIT 1`,
+      );
+    },
     savePayment(record, checkoutId) {
       return db.transaction(async (tx) => {
         const id = record.id;
@@ -345,6 +358,72 @@ export async function openPostgres(
           WHERE cursors.next_block::numeric < excluded.next_block::numeric`);
         for (const tx of txs) await insertTx(dbTx, tx);
       });
+    },
+    async observe(samples, cutoff) {
+      await db.transaction(async (tx) => {
+        for (const sample of samples) {
+          await tx.execute(sql`INSERT INTO research_observations VALUES (${sample.ticker}, ${sample.bucket}, ${sample.observedAt}, ${JSON.stringify(sample)})
+            ON CONFLICT (ticker, bucket) DO NOTHING`);
+        }
+        await tx.execute(
+          sql`DELETE FROM research_observations WHERE observed_at < ${cutoff}`,
+        );
+      });
+    },
+    observations(from, ticker = null, limit = null, availableThrough = null) {
+      return many<ResearchObservation>(
+        db,
+        sql`SELECT data FROM research_observations
+        WHERE observed_at >= ${from} AND (${ticker}::text IS NULL OR ticker = ${ticker})
+          AND (${availableThrough}::text IS NULL OR (observed_at <= ${availableThrough} AND COALESCE(data::jsonb ->> 'collectedAt', observed_at) <= ${availableThrough}))
+        ORDER BY bucket, ticker LIMIT ${limit}`,
+      );
+    },
+    async saveTreasuryValuation(treasury, bucket, valuation) {
+      await db.execute(sql`INSERT INTO treasury_valuations VALUES
+        (${treasury.toLowerCase()}, ${bucket}, ${valuation.observedAt}, ${JSON.stringify(valuation)})
+        ON CONFLICT (treasury, bucket) DO NOTHING`);
+    },
+    treasuryValuations(treasury, from, through) {
+      return many<TreasuryValuation>(
+        db,
+        sql`SELECT data FROM treasury_valuations
+        WHERE treasury = ${treasury.toLowerCase()} AND observed_at >= ${from} AND observed_at <= ${through} ORDER BY observed_at`,
+      );
+    },
+    epochRebalances(treasury, network, epoch) {
+      return many<TxRecord>(
+        db,
+        sql`SELECT data FROM tx_history
+        WHERE network = ${network} AND kind = 'rebalance' AND data::jsonb ->> 'epoch' = ${epoch}
+          AND (data::jsonb ->> 'treasury' IS NULL OR lower(data::jsonb ->> 'treasury') = ${treasury.toLowerCase()})
+        ORDER BY (data::jsonb ->> 'block')::numeric, log_index`,
+      );
+    },
+    treasuryEvents(treasury, network, after, through) {
+      return many<TxRecord>(
+        db,
+        sql`SELECT data FROM tx_history
+        WHERE network = ${network} AND lower(data::jsonb ->> 'treasury') = ${treasury.toLowerCase()}
+          AND (data::jsonb ->> 'block')::numeric > ${after}::numeric
+          AND (data::jsonb ->> 'block')::numeric <= ${through}::numeric
+          AND (kind = 'trade' OR data::jsonb ->> 'netFundingUsdc' IS NOT NULL)`,
+      );
+    },
+    async saveResearchSummaries(bucket, summaries) {
+      await db.transaction(async (tx) => {
+        for (const summary of summaries) {
+          await tx.execute(sql`INSERT INTO research_summaries VALUES (${summary.ticker}, ${bucket}, ${JSON.stringify(summary)})
+            ON CONFLICT (ticker) DO UPDATE SET bucket = excluded.bucket, data = excluded.data
+            WHERE excluded.bucket >= research_summaries.bucket`);
+        }
+      });
+    },
+    researchSummaries() {
+      return many<ResearchSummary>(
+        db,
+        sql`SELECT data FROM research_summaries ORDER BY ticker`,
+      );
     },
     async grade(marks: readonly MarketMark[], markedAt) {
       const cutoff = new Date(

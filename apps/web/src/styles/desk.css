@@ -565,6 +565,9 @@ select {
   margin: 4px 0;
   color: var(--ink-muted);
 }
+.allocations li p.signal-warn {
+  color: var(--signal-warn);
+}
 .sources {
   display: flex;
   flex-wrap: wrap;

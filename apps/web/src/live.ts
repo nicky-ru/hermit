@@ -4,8 +4,10 @@ import type {
   FeedbackState,
   Hex,
   Order,
+  Payee,
   Proof,
   Purchase,
+  TreasuryOutcome,
 } from './model.js';
 
 const storageKey = 'hermit-playground-checkout-v1';
@@ -80,6 +82,100 @@ export function useProof() {
     error,
     reload: useCallback(() => setRefresh((count) => count + 1), []),
   };
+}
+
+export function useTreasuryOutcome(hash: Hex | undefined) {
+  const [state, setState] = useState<{
+    hash: Hex;
+    outcome: TreasuryOutcome | null;
+  }>();
+  useEffect(() => {
+    if (!hash) return;
+    const controller = new AbortController();
+    async function refresh() {
+      try {
+        const response = await fetch(`/api/treasury/outcomes/${hash}`, {
+          cache: 'no-store',
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(6000),
+          ]),
+        });
+        if (!response.ok) throw new Error('Treasury outcome unavailable');
+        const outcome = (await response.json()) as TreasuryOutcome;
+        if (
+          !controller.signal.aborted &&
+          hash &&
+          outcome.thesisHash.toLowerCase() === hash.toLowerCase()
+        )
+          setState({ hash, outcome });
+      } catch {
+        if (!controller.signal.aborted && hash)
+          setState({ hash, outcome: null });
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 20_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [hash]);
+  return state?.hash === hash ? state?.outcome : undefined;
+}
+
+export function usePayee(order: Order) {
+  const [items, setItems] = useState<
+    | readonly {
+        resource: string;
+        accepts: readonly { network: string; payTo: string }[];
+      }[]
+    | null
+  >();
+  const [attempt, setAttempt] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh the catalogue on retry.
+  useEffect(() => {
+    const controller = new AbortController();
+    setItems(undefined);
+    void fetch('/discovery/resources', {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Payment terms unavailable');
+        const { items } = await response.json();
+        if (!Array.isArray(items)) throw new Error('Invalid payment terms');
+        if (!controller.signal.aborted) setItems(items);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setItems(null);
+      });
+    return () => controller.abort();
+  }, [attempt]);
+  const path =
+    order.tier === 'brief'
+      ? '/x402/brief'
+      : `/x402/signal/${encodeURIComponent(order.ticker)}`;
+  const chainId = order.chain === 'base-sepolia' ? 84532 : 1301;
+  const terms = items
+    ?.find((item) => {
+      try {
+        return (
+          new URL(item.resource).pathname === path &&
+          Array.isArray(item.accepts)
+        );
+      } catch {
+        return false;
+      }
+    })
+    ?.accepts.find((option) => option?.network === `eip155:${chainId}`);
+  const address = terms?.payTo;
+  const payee: Payee | null | undefined =
+    items === undefined
+      ? undefined
+      : typeof address === 'string' && /^0x[0-9a-f]{40}$/i.test(address)
+        ? { chainId, address: address as Hex }
+        : null;
+  return { payee, refresh: () => setAttempt((previous) => previous + 1) };
 }
 
 function isHash(value: unknown): value is Hex {

@@ -5,16 +5,18 @@ import type {
   Proof,
   Purchase,
   Signal,
-  Trace,
+  ToolSummary,
+  TreasuryOutcome,
 } from '../model.js';
 
-const at = '2000-01-03T22:00:00.000Z';
+const at = '2000-01-03T15:00:00.000Z';
+const navAt = '2000-01-03T14:40:00.000Z';
 const mockHex = (character: string, length = 64): Hex =>
   `0x${character.repeat(length)}`;
 const symbols = ['NVDAc', 'AAPLc', 'METAc', 'GOOGLc'];
 const strip: Signal[] = symbols.map((ticker, index) => {
   const price = [120, 200, 540, 175][index] ?? 100;
-  const deviation = [-80, 12, -118, 38][index] ?? 0;
+  const deviation = [38, 12, 27, -30][index] ?? 0;
   const cite = (
     metric: string,
     value: number,
@@ -48,58 +50,117 @@ const strip: Signal[] = symbols.map((ticker, index) => {
     spot,
     spread,
     multiplier,
-    stance: index === 2 ? 'AVOID' : 'NEUTRAL',
+    stance: index === 0 || index === 2 ? 'AVOID' : 'NEUTRAL',
     blockers: ['PAUSE_OFF_HOURS'],
     citations: [nav, spot, spread, multiplier],
   };
 });
 
-const toolTrace: Trace[] = [
-  {
-    step: 1,
-    toolId: 'inspectPoolDepth',
-    failed: false,
-    input: { ticker: 'NVDAc' },
-    output: { result: 'Depth sampled' },
-    signals: strip[0]?.citations.slice(1, 2) ?? [],
-  },
-  {
-    step: 2,
-    toolId: 'checkCorporateActions',
-    failed: false,
-    input: { ticker: 'AAPLc' },
-    output: { result: 'Multiplier observed' },
-    signals: strip[1]?.citations.slice(3) ?? [],
-  },
-  {
-    step: 3,
-    toolId: 'queryTrackRecord',
-    failed: false,
-    input: { ticker: 'METAc' },
-    output: { result: 'Prior marks checked' },
-    signals: [],
-  },
+const toolSummary: ToolSummary[] = [
+  { category: 'liquidity', status: 'completed', calls: 1, observations: 2 },
+  { category: 'issuer', status: 'completed', calls: 1, observations: 1 },
 ];
+const reserve = {
+  operatingFloorUsdc: '0.1',
+  minCashReserveBps: 1000,
+  investThresholdUsdc: '0.05',
+};
+export const mockFilledOutcome: TreasuryOutcome = {
+  thesisHash: mockHex('f'),
+  chainId: 84532,
+  action: 'UPDATE_WEIGHTS',
+  status: 'filled',
+  sampleCount: 1,
+  commitment: { epoch: '4', blockNumber: '101', txHash: mockHex('1') },
+  fills: [
+    {
+      asset: mockHex('2', 40),
+      ticker: 'AAPLc',
+      side: 'buy',
+      quantity: '0.0024',
+      usdc: '0.48',
+      priceUsdc: '200',
+      blockNumber: '102',
+      txHash: mockHex('2'),
+      logIndex: 3,
+    },
+  ],
+  windows: [
+    {
+      hours: 1,
+      status: 'graded',
+      entryNavUsdc: '0.6',
+      endingNavUsdc: '0.81',
+      netExternalFlowUsdc: '0.2',
+      pnlUsdc: '0.01',
+      entryBlockNumber: '102',
+      markedBlockNumber: '110',
+    },
+    { hours: 4, status: 'pending' },
+    { hours: 24, status: 'pending' },
+  ],
+};
+
 const brief: Brief = {
   action: 'HOLD',
   thesisHash: mockHex('a'),
   observedAt: at,
   mainnetBlockNumber: '100',
-  isMarketOpen: false,
-  blockers: ['PAUSE_OFF_HOURS'],
-  allocations: strip.map(({ ticker, stance, citations }) => ({
+  isMarketOpen: true,
+  blockers: [],
+  allocations: [],
+  allocationChange: 'none',
+  coverage: { news: 'not_configured', gradedSamples: 0 },
+  actionReason: {
+    code: 'no_change_proposed',
+    message: 'The proposer submitted no weight change.',
+    blockers: [],
+  },
+  treasuryAtDecision: {
+    status: 'available',
+    chainId: 84532,
+    address: mockHex('e', 40),
+    blockNumber: '100',
+    observedAt: at,
+    cashUsdc: '0.1',
+    activeThesisHash: mockHex('9'),
+    reserve,
+    canRebalance: { ready: false, reason: 15, deployableUsdc: '0', epoch: '3' },
+    positions: [
+      {
+        ticker: 'NVDAc',
+        asset: mockHex('1', 40),
+        kind: 'mirrored',
+        quantity: '0.004',
+        valuation: {
+          valueUsdc: '0.48',
+          observedAt: at,
+          blockNumber: '100',
+          sourceUrl: 'https://aerodrome.finance/',
+        },
+      },
+    ],
+  },
+  validUntil: '2000-01-03T15:03:00.000Z',
+  assessments: strip.map(({ ticker, stance, citations }) => ({
     ticker,
     stance: stance ?? 'NEUTRAL',
-    weightBps: ticker === 'METAc' ? 0 : 2500,
     rationale:
-      'Keep the current allocation while the desk waits for a fresh NAV.',
+      stance === 'AVOID'
+        ? 'The premium meets the market-open avoid threshold of +25 bps.'
+        : 'The spread is within the market-open neutral band.',
     evidenceIds: citations.map(({ id }) => id),
+    comparison: 'point_in_time',
+    navObservedAt: navAt,
+    spotObservedAt: at,
+    spotBlockNumber: '100',
+    spotMinusNavMs: 1_200_000,
   })),
   invalidation: 'Review when the next Coinbase NAV is published.',
   citations: Object.fromEntries(
     strip.flatMap(({ citations }) => citations.map((cite) => [cite.id, cite])),
   ),
-  toolTrace,
+  toolSummary,
 };
 
 export const mockPurchase: Purchase = {
@@ -111,6 +172,39 @@ export const mockPurchase: Purchase = {
     toAddress: mockHex('d', 40),
   },
 };
+
+export const mockUpdate: Purchase = {
+  ...mockPurchase,
+  proofOfPayment: {
+    ...mockPurchase.proofOfPayment,
+    chainId: 84532,
+    toAddress: mockHex('e', 40),
+  },
+  result: {
+    ...brief,
+    action: 'UPDATE_WEIGHTS',
+    thesisHash: mockFilledOutcome.thesisHash,
+    actionReason: {
+      code: 'allocation_proposed',
+      message: 'The proposer submitted weights that passed the evidence gate.',
+      blockers: [],
+    },
+    allocationChange: 'proposed',
+    allocations:
+      brief.assessments?.map(({ ticker, stance, rationale, evidenceIds }) => ({
+        ticker,
+        stance,
+        rationale,
+        evidenceIds,
+        weightBps: stance === 'AVOID' ? 0 : 2500,
+      })) ?? [],
+  },
+};
+
+export const mockPayees = {
+  'unichain-sepolia': { chainId: 1301, address: mockHex('d', 40) },
+  'base-sepolia': { chainId: 84532, address: mockHex('e', 40) },
+} as const;
 
 export const mockProof: Proof = {
   strip,
@@ -128,6 +222,7 @@ export const mockProof: Proof = {
     blockNumber: '100',
     historyComplete: false,
     usdcBalance: '0.1',
+    reserve,
     onchainNavUsdc: '0.58',
     markedNavUsdc: 0.5812,
     realizedPnlUsdc: null,
@@ -169,8 +264,8 @@ export const mockProof: Proof = {
       markedAt: at,
     },
   ],
-  toolTrace,
-  toolScoreboard: [{ tool: 'inspectPoolDepth', hits: 1, calls: 1, hitRate: 1 }],
+  toolSummary,
+  toolScoreboard: [{ tool: 'liquidity', hits: 1, calls: 1, hitRate: 1 }],
   transactionHistory: [
     {
       network: 'eip155:1301',

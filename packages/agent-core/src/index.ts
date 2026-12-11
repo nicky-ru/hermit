@@ -1,9 +1,21 @@
 export const AGENT_CORE_VERSION = '0.1.0' as const;
 
-export { type Investigation, investigate, type ToolTrace } from './agent.js';
+export {
+  type Investigation,
+  type InvestigationMetrics,
+  investigate,
+  type ToolTrace,
+} from './agent.js';
+export { shadowTarget } from './allocation.js';
 export { hasValidSourceUrl, validateCitations } from './citations.js';
 export type { SignalCard, SignalCollector } from './collector.js';
-export { buildEvidence, type EvidenceBundle, type Stance } from './gate.js';
+export {
+  type Assessment,
+  buildEvidence,
+  type ComparisonSnapshot,
+  type EvidenceBundle,
+  type Stance,
+} from './gate.js';
 export {
   GRADE_HOURS,
   type Grade,

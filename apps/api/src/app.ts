@@ -31,13 +31,21 @@ import {
   discoveryDocuments,
   discoveryLinkHeader,
 } from './discovery-documents.js';
+import {
+  publicHistory,
+  publicTx,
+  summarizeTools,
+  toolCategory,
+} from './evidence-response.js';
 import type { makeFeedbackSender } from './feedback.js';
 import {
   feedbackDocument,
   profileImage,
   registrationDocument,
 } from './registration.js';
+import { observationBucketMs, researchWindowMs } from './research-history.js';
 import type { PaymentRecord, Store } from './store.js';
+import { tradeDraftInput, tradePath } from './trade-draft.js';
 import { networks, type Payments } from './x402-facilitator.js';
 
 const chains = z.enum(['base-sepolia', 'unichain-sepolia']);
@@ -54,6 +62,26 @@ const feedbackSchema = z.object({
   txHash: hashSchema,
   value: z.coerce.number().int().min(0).max(100),
 });
+function groupToolScores(
+  rows: readonly { tool: string; hits: number; calls: number }[],
+) {
+  const totals = new Map<
+    string,
+    { tool: string; hits: number; calls: number }
+  >();
+  for (const row of rows) {
+    const tool = toolCategory(row.tool);
+    const total = totals.get(tool) ?? { tool, hits: 0, calls: 0 };
+    total.hits += row.hits;
+    total.calls += row.calls;
+    totals.set(tool, total);
+  }
+  return [...totals.values()].map((total) => ({
+    ...total,
+    hitRate: total.calls ? total.hits / total.calls : 0,
+  }));
+}
+
 function paymentProof(payment: PaymentRecord) {
   return {
     chainId: Number(payment.settlement.network.split(':')[1]),
@@ -106,6 +134,7 @@ export async function createApp(deps: {
   payments: Payments;
   store: Store;
   readIdentity?: () => Promise<unknown>;
+  timing?: (event: Record<string, unknown>) => void;
   submitFeedback?: ReturnType<typeof makeFeedbackSender>;
 }) {
   const { research, payments, store, publicUrl, basket, agentId } = deps;
@@ -118,6 +147,23 @@ export async function createApp(deps: {
     res.set('Cache-Control', 'no-store');
     next();
   });
+  app.use(['/x402', '/api/playground/buy'], (req, res, next) => {
+    const started = performance.now();
+    const resource = req.baseUrl === '/x402' ? req.path : '/playground';
+    res.once('finish', () =>
+      deps.timing?.({
+        stage: 'checkout_http',
+        tier: resource.startsWith('/signal/')
+          ? 'signal'
+          : resource === '/brief'
+            ? 'brief'
+            : 'playground',
+        status: res.statusCode,
+        elapsedMs: performance.now() - started,
+      }),
+    );
+    next();
+  });
   app.use(express.json({ limit: '8kb' }));
   const [signalTerms, briefTerms] = await Promise.all([
     payments.requirements(paidResearch.signal.amount),
@@ -126,13 +172,15 @@ export async function createApp(deps: {
 
   const describe = (checkout: Checkout) =>
     payments.server.createPaymentRequiredResponse(
-      checkout.tier === 'brief' ? briefTerms : signalTerms,
+      checkout.tier === 'signal' ? signalTerms : briefTerms,
       {
         url: new URL(checkout.path, publicUrl).href,
         description:
-          checkout.ticker === undefined
-            ? paidResearch.brief.description
-            : paidResearch.signal.description(checkout.ticker),
+          checkout.tier === 'trade'
+            ? 'Personalized Base trade draft'
+            : checkout.ticker === undefined
+              ? paidResearch.brief.description
+              : paidResearch.signal.description(checkout.ticker),
         mimeType: 'application/json',
       },
     );
@@ -147,12 +195,17 @@ export async function createApp(deps: {
   const brief: Checkout = { tier: 'brief', path: paidResearch.brief.path };
 
   async function paid(req: Request, res: Response, checkout: Checkout) {
-    if (req.method !== 'GET')
-      throw new ApiError(405, 'Use GET for paid research');
+    if (req.method !== (checkout.tier === 'trade' ? 'POST' : 'GET'))
+      throw new ApiError(405, 'Unsupported paid research method');
     const retry = retryKeySchema.safeParse(req.get(retryHeader));
     const challenge = await describe(checkout);
     res.set('Link', discoveryLinkHeader);
     const header = req.get('PAYMENT-SIGNATURE');
+    if (checkout.tier === 'trade' && header && !retry.success)
+      throw new ApiError(
+        400,
+        'Trade drafts require a 32-byte HERMIT-PAYMENT-RETRY key',
+      );
     if (header && deps.writesEnabled !== false) {
       let payload: PaymentPayload | undefined;
       try {
@@ -193,6 +246,23 @@ export async function createApp(deps: {
   app.get('/x402/signal/:ticker', (req, res) =>
     paid(req, res, signalPath(req.params.ticker)),
   );
+
+  app.post(tradePath, async (req, res) => {
+    if (!research.tradeDraft)
+      throw new ApiError(503, 'Trade draft service unavailable');
+    const request = tradeDraftInput.parse(req.body);
+    const ticker = signalPath(request.ticker).ticker;
+    if (!ticker) throw new ApiError(404, 'Ticker is outside the active basket');
+    const trade = { ...request, ticker };
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify(trade))
+      .digest('hex');
+    return paid(req, res, {
+      tier: 'trade',
+      path: `${tradePath}?request=${fingerprint}`,
+      trade,
+    });
+  });
 
   app.post('/api/playground/buy', async (req, res) => {
     if (deps.writesEnabled === false)
@@ -334,12 +404,84 @@ export async function createApp(deps: {
             mimeType: 'application/json',
             tier: checkout.tier,
             ...(checkout.ticker ? { ticker: checkout.ticker } : {}),
-            capabilities: paidResearch[checkout.tier].capabilities,
+            capabilities: paidResearch[
+              checkout.tier === 'signal' ? 'signal' : 'brief'
+            ].capabilities as readonly string[],
           },
         };
       }),
     );
+    if (research.tradeDraft)
+      items.push({
+        resource: new URL(tradePath, publicUrl).href,
+        description: 'Personalized Base trade draft',
+        type: 'http',
+        x402Version: 2,
+        accepts: briefTerms,
+        metadata: {
+          method: 'POST',
+          mimeType: 'application/json',
+          tier: 'trade',
+          capabilities: ['trade-draft'],
+        },
+      });
     res.set('Link', discoveryLinkHeader).json({ x402Version: 2, items });
+  });
+  app.get('/api/research/history/:ticker', async (req, res) => {
+    const { ticker } = signalPath(req.params.ticker);
+    if (!ticker) throw new ApiError(404, 'Ticker is outside the active basket');
+    const query = z
+      .object({
+        from: z.string().datetime({ offset: true }).optional(),
+        limit: z.coerce.number().int().min(1).max(300).default(60),
+      })
+      .parse(req.query);
+    const now = Date.now();
+    const cutoff = now - 24 * 3_600_000;
+    const availableThrough = new Date(cutoff).toISOString();
+    const from = Math.max(
+      now - researchWindowMs,
+      query.from ? Date.parse(query.from) : cutoff - 3_600_000,
+    );
+    const observations = await store.observations(
+      new Date(from).toISOString(),
+      ticker,
+      query.limit + 1,
+      availableThrough,
+    );
+    const samples = observations
+      .slice(0, query.limit)
+      .map((sample) => publicHistory(sample, availableThrough));
+    const last = samples.at(-1);
+    return res.json({
+      ticker,
+      bucketMinutes: observationBucketMs / 60_000,
+      availableThrough,
+      samples,
+      nextFrom:
+        last && observations.length > query.limit
+          ? new Date(Date.parse(last.observedAt) + 1).toISOString()
+          : null,
+    });
+  });
+  app.get('/api/treasury/outcomes/:thesisHash', async (req, res) => {
+    const thesisHash = hashSchema.parse(req.params.thesisHash);
+    const payment = await store.paymentForThesis(thesisHash);
+    if (!payment?.call) throw new ApiError(404, 'Paid thesis unavailable');
+    const result = await research.treasuryOutcome?.(payment);
+    return res.set('Cache-Control', 'no-store').json(
+      result ?? {
+        thesisHash: payment.call.thesisHash,
+        chainId: 84532,
+        action: payment.call.decision.action,
+        status:
+          payment.call.decision.action === 'UPDATE_WEIGHTS'
+            ? 'indexing'
+            : 'no_change',
+        fills: [],
+        sampleCount: 0,
+      },
+    );
   });
   app.get('/api/proof', async (_req, res) => {
     const [proof, registry, executions] = await Promise.all([
@@ -348,7 +490,26 @@ export async function createApp(deps: {
       store.executions(),
     ]);
     res.set('Cache-Control', 'no-store').json({
-      ...proof,
+      strip: proof.strip,
+      treasury: proof.treasury,
+      toolSummary: summarizeTools(proof.toolTrace),
+      transactionHistory: proof.transactionHistory.map(publicTx),
+      grades: proof.grades.map(({ toolHits: _toolHits, ...grade }) => grade),
+      researchHistory: proof.researchHistory,
+      activity: proof.activity,
+      toolScoreboard: groupToolScores(proof.toolScoreboard),
+      strategy: {
+        name: proof.strategy.name,
+        basket: proof.strategy.basket,
+        bands: proof.strategy.bands,
+        maxAssetWeightBps: proof.strategy.maxAssetWeightBps,
+        minCashReserveBps: proof.strategy.minCashReserveBps,
+        staleNavMinutes: proof.strategy.staleNavMinutes,
+        staleSpotMinutes: proof.strategy.staleSpotMinutes,
+        targetTtlMinutes: proof.strategy.targetTtlMinutes,
+        allowOffHoursRebalance: proof.strategy.allowOffHoursRebalance,
+      },
+      degraded: proof.degraded,
       calls: proof.calls.map((call) => ({
         id: call.id,
         observedAt: call.observedAt,
@@ -362,10 +523,16 @@ export async function createApp(deps: {
           thesisHash: call?.thesisHash,
           action: call?.decision.action,
           completedToolCalls: completedToolCalls(call),
-          payout: execution?.payout,
-          commitment: execution?.commitment,
-          callback: execution?.callback,
-          rebalance: execution?.rebalance,
+          payout: execution?.payout && {
+            matchId: execution.payout.matchId,
+            drainTx: execution.payout.drainTx,
+            finalizationTx: execution.payout.finalizationTx,
+            finalizationBlock: execution.payout.finalizationBlock,
+            receipt: publicTx(execution.payout.receipt),
+          },
+          commitment: execution?.commitment && publicTx(execution.commitment),
+          callback: execution?.callback && publicTx(execution.callback),
+          rebalance: execution?.rebalance && publicTx(execution.rebalance),
           commitmentExpired: commitExpired,
           rebalanceExpired: execution?.rebalanceExpired,
         }),

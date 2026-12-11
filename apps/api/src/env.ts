@@ -82,6 +82,11 @@ const apiEnvSchema = z
     OPENROUTER_API_KEY: optionalNonEmpty,
     OPENAI_API_KEY: optionalNonEmpty,
     ANTHROPIC_API_KEY: optionalNonEmpty,
+    MASSIVE_API_KEY: optionalNonEmpty,
+    HERMIT_MASSIVE_QUOTES: z.enum(['0', '1']).optional(),
+    HERMIT_BENZINGA_NEWS: z.enum(['0', '1']).optional(),
+    HERMIT_BENZINGA_EARNINGS: z.enum(['0', '1']).optional(),
+    HERMIT_SEC_USER_AGENT: optionalNonEmpty,
     BASE_MAINNET_RPC_URL: z.string().url().default('https://mainnet.base.org'),
     BASE_BUILDER_CODE: z.string().regex(/^bc_[a-z0-9]+$/),
     ERC8004_AGENT_ID: z
@@ -118,6 +123,20 @@ const apiEnvSchema = z
       .or(z.literal('').transform(() => undefined)),
   })
   .superRefine((env, ctx) => {
+    if (
+      !env.MASSIVE_API_KEY &&
+      [
+        env.HERMIT_MASSIVE_QUOTES,
+        env.HERMIT_BENZINGA_NEWS,
+        env.HERMIT_BENZINGA_EARNINGS,
+      ].includes('1')
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['MASSIVE_API_KEY'],
+        message: 'Enabled Massive feeds require an API key',
+      });
+    }
     const sweepKey = env.TIDEPOOL_SWEEP_PRIVATE_KEY?.toLowerCase();
     if (
       sweepKey &&

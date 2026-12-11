@@ -8,9 +8,15 @@ import './styles/landing.css';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Desk, DeskLoading } from './desk.js';
-import { mockProof, mockPurchase } from './fixtures/mock-proof.js';
+import {
+  mockFilledOutcome,
+  mockPayees,
+  mockProof,
+  mockPurchase,
+  mockUpdate,
+} from './fixtures/mock-proof.js';
 import { Landing } from './landing.js';
-import { useCheckout, useProof } from './live.js';
+import { useCheckout, usePayee, useProof, useTreasuryOutcome } from './live.js';
 import type { CheckoutState, Order, Proof } from './model.js';
 import { Playground } from './playground.js';
 import { Button, Panel, StatusPill } from './ui/index.js';
@@ -59,19 +65,41 @@ function LivePlayground({
   proof: Proof | null;
   reload: () => void;
 }) {
-  return <Playground proof={proof} {...useCheckout(reload)} />;
+  const checkout = useCheckout(reload);
+  const { payee, refresh } = usePayee(checkout.order);
+  const result =
+    checkout.checkout.status === 'paid'
+      ? checkout.checkout.purchase.result
+      : undefined;
+  const outcome = useTreasuryOutcome(
+    result && 'action' in result && result.action === 'UPDATE_WEIGHTS'
+      ? result.thesisHash
+      : undefined,
+  );
+  return (
+    <Playground
+      proof={proof}
+      {...checkout}
+      payee={payee}
+      onReloadPayee={refresh}
+      outcome={outcome}
+    />
+  );
 }
 
 function FixtureApp() {
   const playground = location.pathname === '/playground';
+  const fixtureState = new URLSearchParams(location.search).get('state');
   const [order, setOrder] = useState<Order>({
     tier: 'brief',
-    chain: 'unichain-sepolia',
+    chain: fixtureState === 'update' ? 'base-sepolia' : 'unichain-sepolia',
   });
-  const fixtureState = new URLSearchParams(location.search).get('state');
   const [checkout, setCheckout] = useState<CheckoutState>(
-    fixtureState === 'paid'
-      ? { status: 'paid', purchase: mockPurchase }
+    fixtureState === 'paid' || fixtureState === 'update'
+      ? {
+          status: 'paid',
+          purchase: fixtureState === 'update' ? mockUpdate : mockPurchase,
+        }
       : { status: 'idle' },
   );
   const proof =
@@ -81,7 +109,7 @@ function FixtureApp() {
           calls: [],
           grades: [],
           toolScoreboard: [],
-          toolTrace: [],
+          toolSummary: [],
           transactionHistory: [],
         }
       : mockProof;
@@ -93,6 +121,8 @@ function FixtureApp() {
           <Playground
             proof={proof}
             order={order}
+            payee={mockPayees[order.chain]}
+            outcome={fixtureState === 'update' ? mockFilledOutcome : undefined}
             checkout={checkout}
             onOrder={setOrder}
             onBuy={() =>
@@ -106,7 +136,7 @@ function FixtureApp() {
           <>
             <Landing proof={proof} />
             <div id="research-desk">
-              <Desk proof={proof} />
+              <Desk proof={proof} fixtureOutcome={mockFilledOutcome} />
             </div>
           </>
         )}
@@ -120,7 +150,10 @@ function Footer() {
   return (
     <footer className="shell footer">
       <span>Hermit · Public research and testnet execution</span>
-      <a href="/api/proof">Proof JSON ↗</a>
+      <div className="sources">
+        <a href="/discovery/resources">Agent API ↗</a>
+        <a href="/api/proof">Proof JSON ↗</a>
+      </div>
     </footer>
   );
 }

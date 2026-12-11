@@ -1,23 +1,43 @@
 import { randomUUID } from 'node:crypto';
 import {
   buildEvidence,
+  type ComparisonSnapshot,
+  type InvestigationMetrics,
   investigate,
   type MarketMark,
   type StrategySpec,
+  shadowTarget,
   toolScoreboard,
 } from '@hermit/agent-core';
 import {
   type AerodromeReader,
+  type CatalystHeadline,
+  type createExternalEvidence,
   createStockTools,
   dislocationBps,
+  type ExecutionQuotes,
   fetchTokenizedStocks,
+  issuerMechanics,
   type StockSnapshot,
   stockCollectors,
 } from '@hermit/base-stocks';
 import type { LanguageModel } from 'ai';
 import { formatUnits } from 'viem';
+import {
+  boundedRead,
+  citedObservation,
+  paidHeadlines,
+  summarizeTools,
+} from './evidence-response.js';
 import { isRegularMarketHours } from './market-hours.js';
-import type { CallSnapshot, Store } from './store.js';
+import {
+  observationBucketMs,
+  type ResearchObservation,
+  researchWindowMs,
+  summarizeHistory,
+} from './research-history.js';
+import type { CallSnapshot, PaymentRecord, Store } from './store.js';
+import { makeTradeDraft, type TradeDraftInput } from './trade-draft.js';
 import { hashJson, type Treasury } from './treasury.js';
 
 function marksForGrading(snapshot: StockSnapshot): MarketMark[] {
@@ -40,20 +60,60 @@ export function createResearch(input: {
   spec: StrategySpec;
   model?: LanguageModel;
   aerodrome: AerodromeReader;
+  executionQuotes?: ExecutionQuotes;
   store: Store;
-  treasury: Treasury;
+  treasury: Pick<
+    Treasury,
+    'commit' | 'findCommit' | 'proof' | 'currentTargets'
+  > &
+    Partial<
+      Pick<
+        Treasury,
+        'decisionSnapshot' | 'identity' | 'outcome' | 'recordValuation'
+      >
+    >;
   proofUrl: string;
   stocks?: typeof fetchTokenizedStocks;
   clock?: () => Date;
   requiredTool?: string;
+  news?: (ticker: string) => Promise<readonly CatalystHeadline[]>;
+  externalEvidence?: ReturnType<typeof createExternalEvidence>;
+  timing?: (event: Record<string, unknown>) => void;
 }) {
   const { spec, model, aerodrome, store, treasury, proofUrl } = input;
   const fetchStocks = input.stocks ?? fetchTokenizedStocks;
   const clock = input.clock ?? (() => new Date());
   let cached: { snapshot: StockSnapshot; expiresAt: number } | undefined;
   let inFlight: Promise<StockSnapshot> | undefined;
+  let decisionRead: ReturnType<Treasury['decisionSnapshot']> | undefined;
+  async function treasuryAtDecision(market: StockSnapshot) {
+    const read = treasury.decisionSnapshot;
+    if (read && !decisionRead) {
+      decisionRead = read(
+        market,
+        (spec.staleSpotMinutes ?? spec.targetTtlMinutes) * 60_000,
+        clock,
+      ).finally(() => {
+        decisionRead = undefined;
+      });
+    }
+    const pending = decisionRead;
+    const result = pending ? await boundedRead(() => pending, 900) : null;
+    return (
+      result ?? {
+        ...treasury.identity,
+        chainId: 84532 as const,
+        status: 'unavailable' as const,
+      }
+    );
+  }
+  let lastSummaryBucket: number | undefined;
 
-  async function collect(tickers: readonly string[], snapshot: StockSnapshot) {
+  async function collect(
+    tickers: readonly string[],
+    snapshot: StockSnapshot,
+    history: readonly ComparisonSnapshot[] = [],
+  ) {
     const cards = (
       await Promise.all(
         stockCollectors
@@ -62,6 +122,7 @@ export function createResearch(input: {
       )
     ).flat();
     return buildEvidence({
+      history,
       spec: { ...spec, basket: [...tickers] },
       cards: cards.filter((card) => tickers.includes(card.ticker)),
       observedAt: snapshot.observedAt,
@@ -69,9 +130,52 @@ export function createResearch(input: {
     });
   }
 
-  async function snapshot(): Promise<StockSnapshot> {
-    if (cached && clock().getTime() < cached.expiresAt) return cached.snapshot;
-    if (inFlight) return inFlight;
+  function commitDeadline(call: CallSnapshot) {
+    return BigInt(
+      Math.floor(
+        (call.validUntil
+          ? Date.parse(call.validUntil)
+          : Date.parse(call.observedAt) + spec.targetTtlMinutes * 60_000) /
+          1000,
+      ),
+    );
+  }
+
+  function mayStartCommit(call: CallSnapshot) {
+    const now = clock();
+    if (
+      BigInt(Math.floor(now.getTime() / 1000)) >= commitDeadline(call) ||
+      isRegularMarketHours(now) !== call.isMarketOpen
+    )
+      return false;
+    if (call.validUntil) return true;
+    const cards = Object.entries(call.decision.citations)
+      .filter(([id]) => /^e\d+$/.test(id))
+      .map(([, card]) => card);
+    return buildEvidence({
+      spec,
+      cards,
+      observedAt: now.toISOString(),
+      isMarketOpen: call.isMarketOpen,
+    }).canUpdate;
+  }
+
+  async function snapshot(
+    onAccess?: (status: 'cached' | 'joined' | 'fetched') => void,
+  ): Promise<StockSnapshot> {
+    if (
+      cached &&
+      clock().getTime() < cached.expiresAt &&
+      cached.snapshot.isMarketOpen === isRegularMarketHours(clock())
+    ) {
+      onAccess?.('cached');
+      return cached.snapshot;
+    }
+    if (inFlight) {
+      onAccess?.('joined');
+      return inFlight;
+    }
+    onAccess?.('fetched');
     inFlight = (async () => {
       const stocks = await fetchStocks(spec.basket);
       const market = await aerodrome.read(stocks);
@@ -94,10 +198,8 @@ export function createResearch(input: {
   }
 
   async function getSignal(ticker: string, market: StockSnapshot) {
-    const { cards, stance, blockers, isMarketOpen } = await collect(
-      [ticker],
-      market,
-    );
+    const { cards, stance, blockers, isMarketOpen, assessments, validUntil } =
+      await collect([ticker], market);
     const read = (metric: string) =>
       cards.find((card) => card.metric === metric);
     const nav = read('nav_price');
@@ -113,11 +215,133 @@ export function createResearch(input: {
       spot: read('dex_spot'),
       spread: read('dislocation_bps'),
       multiplier: read('multiplier'),
-      isStaleNav: navAge < 0 || navAge > spec.staleNavMinutes * 60_000,
+      isStaleNav: navAge < 0 || navAge >= spec.staleNavMinutes * 60_000,
+      assessment: assessments[0],
+      validUntil,
+      spotBlockNumber: market.marks
+        .find((mark) => mark.ticker === ticker)
+        ?.blockNumber.toString(),
       stance: stance[ticker],
       blockers,
-      citations: cards,
+      citations: cards.map((card, index) => ({ ...card, id: `e${index}` })),
     };
+  }
+
+  async function collectContext(market: StockSnapshot, onRead: () => void) {
+    const source = input.externalEvidence;
+    const read = async <T>(load: (() => Promise<T>) | undefined) => {
+      if (!load) return { status: 'not_configured' as const };
+      onRead();
+      try {
+        return { status: 'available' as const, data: await load() };
+      } catch {
+        return { status: 'unavailable' as const };
+      }
+    };
+    return Promise.all(
+      market.stocks.map(async ({ symbol, multiplier, sourceUrl }) => {
+        const [quote, earnings, filings] = await Promise.all([
+          read(
+            source?.quote &&
+              (() => source.quote?.(symbol) ?? Promise.resolve(null)),
+          ),
+          read(
+            source?.earnings &&
+              (() =>
+                source.earnings?.(symbol, new Date(market.observedAt)) ??
+                Promise.resolve([])),
+          ),
+          read(
+            source?.filings &&
+              (() => source.filings?.(symbol) ?? Promise.resolve([])),
+          ),
+        ]);
+        const price = quote.data;
+        const marketOpen =
+          price && isRegularMarketHours(new Date(price.observedAt));
+        const age = price
+          ? Date.parse(market.observedAt) - Date.parse(price.observedAt)
+          : Infinity;
+        return {
+          ticker: symbol,
+          equity: {
+            ...quote,
+            ...(price
+              ? {
+                  session: marketOpen ? 'regular' : 'outside_regular',
+                  fresh:
+                    age >= 0 &&
+                    age <
+                      (spec.staleSpotMinutes ?? spec.targetTtlMinutes) * 60_000,
+                  midpointUsd: (price.bidUsd + price.askUsd) / 2,
+                  tokenEquivalentUsd:
+                    ((price.bidUsd + price.askUsd) / 2) * multiplier,
+                  multiplierSourceUrl: sourceUrl,
+                }
+              : {}),
+          },
+          earnings,
+          filings,
+        };
+      }),
+    );
+  }
+
+  async function recordHistory(market: StockSnapshot) {
+    const now = Date.parse(market.observedAt);
+    const bucket = Math.floor(now / observationBucketMs);
+    if (bucket === lastSummaryBucket) return;
+    const evidence = await collect(spec.basket, market);
+    const marks = marksForGrading(market);
+    const samples: ResearchObservation[] = evidence.assessments.map(
+      (assessment) => {
+        const { ticker, stance, reason } = assessment;
+        const spotBlockNumber =
+          market.marks
+            .find((mark) => mark.ticker === ticker)
+            ?.blockNumber.toString() ?? null;
+        const usable =
+          reason === 'inside_band' ||
+          reason === 'entry_threshold' ||
+          reason === 'avoid_threshold';
+        const observedAt = assessment.spotObservedAt ?? market.observedAt;
+        return {
+          ticker,
+          stance,
+          spotBlockNumber,
+          observedAt,
+          collectedAt: market.observedAt,
+          bucket: Math.floor(Date.parse(observedAt) / observationBucketMs),
+          isMarketOpen: market.isMarketOpen,
+          cards: evidence.cards.filter((card) => card.ticker === ticker),
+          mark: usable
+            ? (marks.find((mark) => mark.ticker === ticker) ?? null)
+            : null,
+        };
+      },
+    );
+    const cutoff = new Date(now - researchWindowMs).toISOString();
+    await store.observe(samples, cutoff);
+    const archive = await store.observations(cutoff);
+    await store.saveResearchSummaries(
+      bucket,
+      spec.basket.map((ticker) => ({
+        ticker,
+        observedAt: market.observedAt,
+        summary: summarizeHistory(
+          archive.filter((item) => item.ticker === ticker),
+        ),
+      })),
+    );
+    lastSummaryBucket = bucket;
+    if (evidence.canUpdate && input.timing) {
+      const prior = await treasury.currentTargets().catch(() => undefined);
+      input.timing({
+        stage: 'allocation_shadow',
+        observedAt: market.observedAt,
+        targets: shadowTarget(evidence, prior) ?? null,
+      });
+    }
   }
 
   return {
@@ -125,6 +349,10 @@ export function createResearch(input: {
     async grade() {
       const market = await snapshot();
       await store.grade(marksForGrading(market), market.observedAt);
+      await Promise.all([
+        recordHistory(market),
+        treasury.recordValuation?.(market),
+      ]);
     },
     async signal(ticker: string) {
       const signal = await getSignal(ticker, await snapshot());
@@ -135,27 +363,138 @@ export function createResearch(input: {
         latestThesisHash: (await store.latestCall(true))?.thesisHash ?? null,
       };
     },
+    async tradeDraft(order: TradeDraftInput) {
+      if (!input.executionQuotes)
+        throw new Error('Execution quote reader unavailable');
+      const market = await snapshot();
+      const [evidence, summaries] = await Promise.all([
+        collect([order.ticker], market),
+        Promise.resolve()
+          .then(() => store.researchSummaries())
+          .catch(() => []),
+      ]);
+      return makeTradeDraft({
+        order,
+        market,
+        quotes: input.executionQuotes,
+        assessment: evidence.assessments[0],
+        marketEligible:
+          evidence.canUpdate &&
+          isRegularMarketHours(clock()) === evidence.isMarketOpen,
+        history: summaries.find(({ ticker }) => ticker === order.ticker),
+        now: clock,
+      });
+    },
     async brief(id: string) {
       if (!model) throw new Error('Research provider is unavailable');
-      const market = await snapshot();
-      const evidence = await collect(spec.basket, market);
+      const started = performance.now();
+      let snapshotAccess: 'cached' | 'joined' | 'fetched' | undefined;
+      let backendReads = 0;
+      const market = await snapshot((status) => {
+        snapshotAccess = status;
+        if (status === 'fetched') backendReads += 2; // Coinbase and the block-pinned reader
+      });
+      const historyFrom = new Date(
+        Date.parse(market.observedAt) - 4 * observationBucketMs,
+      ).toISOString();
+      const treasuryRead = treasuryAtDecision(market);
+      const [history, grades, researchHistory, marketContext] =
+        await Promise.all([
+          Promise.resolve()
+            .then(() => store.observations(historyFrom))
+            .catch(() => []),
+          Promise.resolve()
+            .then(() => store.grades(null, market.isMarketOpen))
+            .catch(() => null),
+          Promise.resolve()
+            .then(() => store.researchSummaries())
+            .catch(() => []),
+          collectContext(market, () => {
+            backendReads++;
+          }),
+        ]);
+      // Historical samples use the spot time for bucket identity. Use their collection
+      // time for gate validation when available, so a newer NAV is represented correctly.
+      const evidence = await collect(
+        spec.basket,
+        market,
+        history.map((item) => ({
+          ...item,
+          observedAt: item.collectedAt ?? item.observedAt,
+        })),
+      );
+      backendReads += 3;
       if (!evidence.cards.some((card) => card.metric === 'dislocation_bps')) {
         throw new Error('No live dislocations available');
       }
+      const evidenceMs = performance.now() - started;
       const tools = createStockTools({
         snapshot: market,
         aerodrome,
         lotUsdc: 0.25,
         trackRecordUrl: proofUrl,
-        trackRecord: async (ticker, marketOpen) =>
-          (await store.grades(ticker, marketOpen)).slice(0, 12),
+        trackRecord: (ticker) =>
+          grades?.filter((grade) => grade.ticker === ticker) ?? null,
+        ...(input.news ? { news: input.news } : {}),
+        onRead: () => {
+          backendReads++;
+        },
       });
+      const modelStarted = performance.now();
+      let metrics: InvestigationMetrics | undefined;
       const decision = await investigate(
         model,
         evidence,
         tools,
         input.requiredTool,
+        (result) => {
+          metrics = result;
+        },
+      ).finally(() =>
+        input.timing?.({
+          stage: 'brief_research',
+          id,
+          evidenceMs,
+          modelAndToolMs: performance.now() - modelStarted,
+          snapshotAccess,
+          backendReads,
+          modelTurns: metrics?.modelTurns,
+          toolCalls: metrics?.toolCalls,
+        }),
       );
+      const newsFailed = decision.toolTrace.some(
+        ({ toolId, failed, output }) =>
+          toolId === 'searchCatalystNews' &&
+          (failed ||
+            (typeof output === 'object' &&
+              output !== null &&
+              'status' in output &&
+              output.status === 'News source unavailable')),
+      );
+      const coverage = {
+        news:
+          !input.news || !spec.enabledTools.includes('searchCatalystNews')
+            ? ('not_configured' as const)
+            : newsFailed
+              ? ('unavailable' as const)
+              : ('configured' as const),
+        gradedSamples: grades?.length ?? null,
+        independentGradedSamples: researchHistory.reduce(
+          (total, row) =>
+            total +
+            row.summary.horizons.reduce(
+              (count, horizon) => count + horizon.samples,
+              0,
+            ),
+          0,
+        ),
+      };
+      const assessments = decision.assessments.map((assessment) => ({
+        ...assessment,
+        spotBlockNumber: market.marks
+          .find((mark) => mark.ticker === assessment.ticker)
+          ?.blockNumber.toString(),
+      }));
       const thesisHash = hashJson({ id, decision });
       const call: CallSnapshot = {
         id,
@@ -164,10 +503,44 @@ export function createResearch(input: {
         marks: marksForGrading(market),
         decision,
         thesisHash,
+        ...(evidence.validUntil ? { validUntil: evidence.validUntil } : {}),
+      };
+      const treasuryAtDecisionSnapshot = await treasuryRead;
+      const { toolTrace, decisionReason, citations, ...publishedDecision } =
+        decision;
+      const reasonMessages = {
+        off_hours:
+          'The strategy pauses allocation changes outside regular market hours.',
+        evidence_blocked: 'The evidence gate blocked an allocation change.',
+        proposal_unavailable: 'The proposer did not produce a valid decision.',
+        proposal_rejected: 'The weight proposal failed validation.',
+        no_change_proposed: 'The proposer submitted no weight change.',
+        allocation_proposed:
+          'The proposer submitted weights that passed the evidence gate.',
       };
       return {
         body: {
-          ...decision,
+          ...publishedDecision,
+          citations: Object.fromEntries(
+            Object.entries(citations).map(([key, card]) => [
+              key,
+              citedObservation(card),
+            ]),
+          ),
+          toolSummary: summarizeTools(toolTrace),
+          headlines: paidHeadlines(toolTrace),
+          actionReason: {
+            code: decisionReason,
+            message: reasonMessages[decisionReason],
+            blockers: evidence.blockers,
+          },
+          treasuryAtDecision: treasuryAtDecisionSnapshot,
+          assessments,
+          coverage,
+          researchHistory,
+          marketContext,
+          issuerMechanics,
+          validUntil: evidence.validUntil,
           observedAt: market.observedAt,
           isMarketOpen: evidence.isMarketOpen,
           blockers: evidence.blockers,
@@ -189,28 +562,37 @@ export function createResearch(input: {
       if (!(await store.claim(lease, owner, 300)))
         throw new Error('Treasury commitment already in progress');
       try {
+        if (!mayStartCommit(call))
+          throw new Error(
+            'Execution evidence expired or market regime changed',
+          );
         return await treasury.commit(
           market,
           allocations,
           call.thesisHash,
-          spec.targetTtlMinutes,
+          commitDeadline(call),
+          () => mayStartCommit(call),
         );
       } finally {
         await store.release(lease, owner);
       }
     },
-    commitDeadline(call: CallSnapshot) {
-      return BigInt(
-        Math.floor(Date.parse(call.observedAt) / 1000) +
-          60 * spec.targetTtlMinutes,
+    commitDeadline,
+    mayStartCommit,
+    reconcileCommit(call: CallSnapshot, fromBlock: bigint) {
+      return treasury.findCommit(
+        call.thesisHash,
+        fromBlock,
+        commitDeadline(call),
       );
     },
-    reconcileCommit(call: CallSnapshot, fromBlock: bigint) {
-      const expiresAt = BigInt(
-        Math.floor(Date.parse(call.observedAt) / 1000) +
-          60 * spec.targetTtlMinutes,
+    async treasuryOutcome(payment: PaymentRecord) {
+      if (!payment.call || !treasury.outcome) return null;
+      const deadline = commitDeadline(payment.call);
+      return boundedRead(
+        () => treasury.outcome?.(payment, deadline) ?? Promise.resolve(null),
+        4500,
       );
-      return treasury.findCommit(call.thesisHash, fromBlock, expiresAt);
     },
     async proof() {
       const market = await snapshot().catch(() => null);
@@ -220,13 +602,17 @@ export function createResearch(input: {
           : Promise.resolve([]),
         treasury.proof(market).catch(() => null),
       ]);
-      const [grades, activity, calls, latestCall, history] = await Promise.all([
-        store.gradesWithCalls(),
-        store.activity(),
-        store.calls(),
-        store.latestCall(),
-        store.history(),
-      ]);
+      const [grades, activity, calls, latestCall, history, researchHistory] =
+        await Promise.all([
+          store.gradesWithCalls(),
+          store.activity(),
+          store.calls(),
+          store.latestCall(),
+          store.history(),
+          Promise.resolve()
+            .then(() => store.researchSummaries())
+            .catch(() => []),
+        ]);
       return {
         strip,
         treasury: balance,
@@ -234,6 +620,7 @@ export function createResearch(input: {
         toolTrace: latestCall?.decision.toolTrace ?? [],
         transactionHistory: history,
         grades,
+        researchHistory,
         activity: {
           paidRequests: activity.paidRequests,
           observedSweepUsdc: formatUnits(activity.observedSweepUsdc, 6),
