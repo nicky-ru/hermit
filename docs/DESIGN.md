@@ -79,6 +79,7 @@ The application consists of exactly **2 tight views** with zero marketing bloat:
    - Clickable ERC-8004 `agentId` pill linking directly to `8004scan.io`.
    - Live market-hours status pill (`NYSE Open` vs. `Stale-NAV / Off-Hours`).
    - Primary Coral CTA button: `"Buy & Watch Playground"`.
+   - Below the bar, a compact editorial introduction explains the pre-swap price check, links to Buy & Watch, the desk and the agent quickstart, and demonstrates one clearly labeled sample signal. Keep the supplied tidepool photo inside the sample panel and use one-shot motion with a reduced-motion fallback.
 2. **4-Cell KPI Strip:**
    - Four equal `KpiCell` compartments separated by `1px` `--border-hairline` dividers (e.g., Treasury NAV, Realized / Marked PnL, Active Epoch & Rebalance Status, x402 Paid Requests / Sweep Volume).
 3. **7 / 5 Asymmetric Main Grid:**

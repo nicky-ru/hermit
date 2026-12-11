@@ -38,7 +38,7 @@ export function Desk({ proof }: { proof: Proof }) {
       <div className="page-title">
         <div>
           <div className="section-label">Hermit / Market structure</div>
-          <h1>Research Desk</h1>
+          <h2>Research Desk</h2>
           <p>Tokenized equity dislocations and public treasury proof.</p>
         </div>
         {latest && (
@@ -519,7 +519,7 @@ export function DeskLoading() {
       <div className="page-title">
         <div>
           <div className="section-label">Hermit / Market structure</div>
-          <h1>Research Desk</h1>
+          <h2>Research Desk</h2>
         </div>
       </div>
       <Panel>

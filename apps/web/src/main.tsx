@@ -4,10 +4,12 @@ import '@fontsource/geist/latin-600.css';
 import '@fontsource/geist-mono/latin-400.css';
 import './styles/tokens.css';
 import './styles/desk.css';
+import './styles/landing.css';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Desk, DeskLoading } from './desk.js';
 import { mockProof, mockPurchase } from './fixtures/mock-proof.js';
+import { Landing } from './landing.js';
 import { useCheckout, useProof } from './live.js';
 import type { CheckoutState, Order, Proof } from './model.js';
 import { Playground } from './playground.js';
@@ -20,25 +22,30 @@ function App() {
     <>
       <Telemetry proof={proof} playground={playground} />
       <main className="shell">
-        {error || proof?.degraded.length ? (
-          <div className="notice live-notice" role="status">
-            <span>
-              {[error, ...(proof?.degraded ?? [])].filter(Boolean).join(' · ')}
-            </span>
-            <Button onClick={reload}>Retry proof</Button>
-          </div>
-        ) : null}
-        {playground ? (
-          <LivePlayground proof={proof} reload={reload} />
-        ) : proof ? (
-          <Desk proof={proof} />
-        ) : error ? (
-          <Panel title="Research Desk">
-            <p className="empty">Public proof is unavailable.</p>
-          </Panel>
-        ) : (
-          <DeskLoading />
-        )}
+        {!playground && <Landing />}
+        <div id={playground ? undefined : 'research-desk'}>
+          {error || proof?.degraded.length ? (
+            <div className="notice live-notice" role="status">
+              <span>
+                {[error, ...(proof?.degraded ?? [])]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              <Button onClick={reload}>Retry proof</Button>
+            </div>
+          ) : null}
+          {playground ? (
+            <LivePlayground proof={proof} reload={reload} />
+          ) : proof ? (
+            <Desk proof={proof} />
+          ) : error ? (
+            <Panel title="Research Desk">
+              <p className="empty">Public proof is unavailable.</p>
+            </Panel>
+          ) : (
+            <DeskLoading />
+          )}
+        </div>
       </main>
       <Footer />
     </>
@@ -96,7 +103,12 @@ function FixtureApp() {
             onFeedback={() => undefined}
           />
         ) : (
-          <Desk proof={proof} />
+          <>
+            <Landing />
+            <div id="research-desk">
+              <Desk proof={proof} />
+            </div>
+          </>
         )}
       </main>
       <Footer />
@@ -168,7 +180,7 @@ function Telemetry({
           </StatusPill>
         </div>
         <Button
-          href={playground ? '/' : '/playground'}
+          href={playground ? '/#research-desk' : '/playground'}
           variant={playground ? 'secondary' : 'primary'}
         >
           {playground ? '← Research Desk' : 'Buy & Watch Playground ↗'}

@@ -106,7 +106,8 @@ pre {
   align-items: end;
   gap: 16px;
 }
-.page-title h1 {
+.page-title h1,
+.page-title h2 {
   font-weight: 500;
   font-size: clamp(34px, 4vw, 51px);
   letter-spacing: -0.065em;

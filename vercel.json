@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "proxy": { "entrypoint": "apps/web/proxy.ts", "matcher": ["/", "/llms.txt"] },
   "services": {
     "web": {
       "root": "apps/web",
@@ -7,6 +8,14 @@
       "installCommand": "pnpm install --frozen-lockfile",
       "buildCommand": "pnpm build",
       "outputDirectory": "dist",
+      "headers": [
+        {
+          "source": "/llms.txt",
+          "headers": [
+            { "key": "Content-Type", "value": "text/markdown; charset=utf-8" }
+          ]
+        }
+      ],
       "rewrites": [{ "source": "/playground", "destination": "/index.html" }]
     },
     "api": {

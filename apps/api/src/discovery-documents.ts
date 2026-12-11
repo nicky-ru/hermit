@@ -4,6 +4,8 @@ import {
   paidResearch,
 } from '@hermit/base-stocks/erc8004';
 
+import { agentQuickstart } from './agent-quickstart.js';
+
 const jsonType = 'application/json';
 const catalogue = discoveryPaths.resources;
 const jsonObject = { type: 'object' };
@@ -14,7 +16,7 @@ const value = { type: 'integer', minimum: 0, maximum: 100 };
 export const discoveryLinkHeader = [
   `<${catalogue}>; rel="alternate"; type="application/json"`,
   `<${discoveryPaths.openApi}>; rel="service-desc"; type="application/json"`,
-  `<${discoveryPaths.llms}>; rel="describedby"; type="text/plain"`,
+  `<${discoveryPaths.llms}>; rel="describedby"; type="text/markdown"`,
 ].join(', ');
 
 const response = (description: string, schema: object = jsonObject) => ({
@@ -199,21 +201,6 @@ export function discoveryDocuments(
       description,
       capabilities,
     }));
-  const llms = [
-    '# Hermit',
-    '',
-    '> Cited tokenized-stock research on Base. Paid research uses x402 v2 and testnet USDC on Base Sepolia or Unichain Sepolia.',
-    '',
-    '## Agent resources',
-    '',
-    `- [Paid resource catalog](${url(catalogue)}): Concrete purchase URLs and current accepted payment terms.`,
-    `- [x402 manifest](${url(discoveryPaths.manifest)}): Discover the basket brief and supported ticker signals.`,
-    `- [OpenAPI specification](${url(discoveryPaths.openApi)}): Methods, request schemas, and x402 response headers.`,
-    `- [Public proof](${url('/api/proof')}): Market observations and observed treasury activity.`,
-    '',
-    'Send an unsigned GET to receive PAYMENT-REQUIRED. Submit PAYMENT-SIGNATURE with a private client-generated HERMIT-PAYMENT-RETRY key. Reuse that key for the same resource after HTTP 202 or a timeout. Respect Retry-After.',
-    '',
-  ].join('\n');
   return [
     {
       path: discoveryPaths.manifest,
@@ -232,6 +219,10 @@ export function discoveryDocuments(
       type: jsonType,
       body: JSON.stringify(openApi(publicUrl, basket)),
     },
-    { path: discoveryPaths.llms, type: 'text/plain', body: llms },
+    {
+      path: discoveryPaths.llms,
+      type: 'text/markdown',
+      body: agentQuickstart(publicUrl),
+    },
   ];
 }
