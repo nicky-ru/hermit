@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
+import { discoveryDocuments } from '../src/discovery-documents.js';
 import { profileImage, registrationDocument } from '../src/registration.js';
 
 const dir = new URL('../../web/dist/.well-known/', import.meta.url);
@@ -21,4 +22,7 @@ await Promise.all([
     ),
   ),
   writeFile(new URL('hermit.svg', dir), profileImage),
+  ...discoveryDocuments(publicUrl).map(({ path, body }) =>
+    writeFile(new URL(`..${path}`, dir), body),
+  ),
 ]);

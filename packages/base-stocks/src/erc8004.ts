@@ -18,6 +18,13 @@ export const reputationRegistryAbi = parseAbi([
   'function getSummary(uint256 agentId, address[] clientAddresses, string tag1, string tag2) view returns (uint64 count, int128 summaryValue, uint8 summaryValueDecimals)',
 ]);
 
+export const discoveryPaths = {
+  resources: '/discovery/resources',
+  manifest: '/.well-known/x402',
+  openApi: '/openapi.json',
+  llms: '/llms.txt',
+} as const;
+
 export const paidResearch = {
   brief: {
     path: '/x402/brief',
@@ -86,9 +93,27 @@ export function agentRegistration(
       ),
       service(
         'x402-discovery',
-        '/discovery/resources',
+        discoveryPaths.resources,
         'Machine-readable catalog of active paid resources and their x402 payment terms.',
         ['paid-resource-discovery', 'x402-payment-terms'],
+      ),
+      service(
+        'x402-manifest',
+        discoveryPaths.manifest,
+        'Well-known manifest for Hermit’s paid endpoints.',
+        ['paid-resource-discovery'],
+      ),
+      service(
+        'openapi',
+        discoveryPaths.openApi,
+        'OpenAPI reference for Hermit’s agent-facing HTTP API.',
+        ['api-schema'],
+      ),
+      service(
+        'llms-txt',
+        discoveryPaths.llms,
+        'Agent guide with discovery links and checkout instructions.',
+        ['agent-documentation'],
       ),
       service(
         'x402-brief',
