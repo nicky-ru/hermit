@@ -11,6 +11,8 @@ The root [Vercel configuration](../vercel.json) exposes only the listed paths. T
 
 From an external client, check `/`, `/playground`, referenced `/assets/` files, `/api/proof`, and `/discovery/resources`. Check `GET /x402/brief` and a known `GET /x402/signal/<ticker>` for `402`, `PAYMENT-REQUIRED`, canonical public URLs and `Cache-Control: no-store`. A malformed or missing key on preview should produce a client error or the deployment's disabled response. Exercise `PAYMENT-SIGNATURE`, `PAYMENT-RESPONSE`, and `Retry-After` through the service proxy only with deterministic tests or a separately authorized paid smoke. Request `/internal/maintenance`, `/api/admin`, and `/api/worker` and verify the public ingress does not route them. When protection is enabled, repeat the public route checks through the authorized preview bypass and check the eventual stable ingress as an anonymous visitor.
 
+The web service negotiates `GET /` and `HEAD /` by the `Accept` header. Verify `text/html` and `text/markdown` in both request orders, with `Vary: Accept` on both responses. Check `*/*` for HTML and `text/markdown;q=0, text/html` for HTML. The Markdown body should match `GET /llms.txt`. Follow the catalog link to an unsigned payment challenge before testing any signed calls.
+
 ## Checkout-triggered Tidepool recovery
 
 Set the server-only `TIDEPOOL_SWEEP_PRIVATE_KEY` for each write-enabled environment that should run the fallback. Fund this dedicated wallet with native Lasna REACT, keep its nonce space exclusive to the API, and use a different wallet for preview, production, and manual recovery.
