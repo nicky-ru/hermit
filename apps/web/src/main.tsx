@@ -138,19 +138,7 @@ function Telemetry({
     <header className="telemetry">
       <div className="shell telemetry-inner">
         <a href="/" className="brand" aria-label="Hermit Research Desk">
-          <svg
-            aria-hidden="true"
-            width="23"
-            height="20"
-            viewBox="0 0 24 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M6 10c0-3 2.5-5 6-5s6 2 6 5v3c0 2-2.7 3-6 3s-6-1-6-3v-3Zm0 2-4-2V6m16 6 4-2V6M2 6V4m0 2 2-2m18 2V4m0 2-2-2M8 15l-3 3m11-3 3 3M10 8h.01M14 8h.01" />
-          </svg>
+          <img src="/.well-known/hermit.svg" alt="" width="28" height="28" />
           <span>Hermit</span>
         </a>
         <div className="telemetry-status">

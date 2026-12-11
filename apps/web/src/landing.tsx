@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import crabAnimation from './assets/hermit-crab.gif';
 import tidepoolImage from './assets/hermit-tidepool.jpg';
 import { SourceValue } from './evidence.js';
 import { mockProof } from './fixtures/mock-proof.js';
@@ -7,6 +9,7 @@ import { Button, Panel, StatusPill } from './ui/index.js';
 
 export function Landing() {
   const sample = mockProof.strip[0];
+  const [playing, setPlaying] = useState(false);
 
   return (
     <section className="landing" aria-labelledby="landing-title">
@@ -35,7 +38,22 @@ export function Landing() {
       </div>
       {sample && (
         <Panel accent className="landing-sample">
-          <img src={tidepoolImage} alt="" width="1280" height="853" />
+          <div className="landing-art">
+            <img src={tidepoolImage} alt="" width="1280" height="853" />
+            {playing && (
+              <img
+                className="landing-art-motion"
+                src={crabAnimation}
+                alt=""
+                width="640"
+                height="360"
+                onError={() => setPlaying(false)}
+              />
+            )}
+            <Button onClick={() => setPlaying(!playing)}>
+              {playing ? 'Stop animation' : 'Play crab animation'}
+            </Button>
+          </div>
           <div className="landing-sample-body">
             <div className="landing-sample-heading">
               <h2>Am I paying a premium for NVIDIA on Base?</h2>

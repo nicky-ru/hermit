@@ -85,8 +85,7 @@ pre {
   letter-spacing: -0.045em;
   text-decoration: none;
 }
-.brand svg {
-  color: var(--accent-hermit-ink);
+.brand img {
   flex: none;
 }
 .telemetry-status {
