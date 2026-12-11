@@ -3,6 +3,7 @@
   grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
   align-items: center;
   column-gap: clamp(24px, 5vw, 76px);
+  row-gap: clamp(24px, 3vw, 40px);
   padding-top: clamp(28px, 4.6vw, 66px);
 }
 .landing-intro {
@@ -40,6 +41,17 @@
 .landing-scope {
   font-size: 12px;
   margin-top: 14px;
+}
+.landing-treasury-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-block: 1px solid var(--border-hairline);
+}
+.landing-treasury-metrics .kpi {
+  padding-inline: clamp(8px, 1.3vw, 16px);
+}
+.landing-treasury-metrics .kpi-value {
+  font-size: clamp(13px, 1.5vw, 21px);
 }
 .landing-sample {
   overflow: hidden;
@@ -111,18 +123,13 @@
   color: var(--accent-hermit-ink);
 }
 .landing-products {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   border-block: 1px solid var(--border-hairline);
-  margin-top: clamp(24px, 3.8vw, 52px);
 }
 .landing-products > div {
-  padding: 14px 18px 15px 0;
+  padding: 14px 0 15px;
 }
 .landing-products > div + div {
-  border-left: 1px solid var(--border-hairline);
-  padding-left: 18px;
+  border-top: 1px solid var(--border-hairline);
 }
 .landing-products h2 {
   font-size: 15px;
@@ -168,17 +175,10 @@
   .landing-intro h1 {
     max-width: 17ch;
   }
-  .landing-products {
-    margin-top: 0;
-  }
 }
 @media (max-width: 520px) {
-  .landing-products {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .landing-products > div + div {
-    border-left: 0;
-    border-top: 1px solid var(--border-hairline);
-    padding-left: 0;
+  .landing-treasury-metrics .kpi:nth-child(3) {
+    border-top: 0;
+    border-left: 1px solid var(--border-hairline);
   }
 }

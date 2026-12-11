@@ -79,7 +79,7 @@ The application consists of exactly **2 tight views** with zero marketing bloat:
    - Clickable ERC-8004 `agentId` pill linking directly to `8004scan.io`.
    - Live market-hours status pill (`NYSE Open` vs. `Stale-NAV / Off-Hours`).
    - Primary Coral CTA button: `"Buy & Watch Playground"`.
-   - Below the bar, a compact editorial introduction explains the pre-swap price check, links to Buy & Watch, the desk and the agent quickstart, and demonstrates one clearly labeled sample signal. Show the tidepool photo by default, play the crab animation only on request, and respect reduced-motion settings for the signal reveal.
+   - Below the bar, lead with Hermit’s ability to act on its research. Show the Base Sepolia treasury and its linked address, available holdings, P&L and rebalance evidence beside the introduction. Follow with the research tiers and a labeled sample signal. Use the tidepool photo by default, play the crab animation only on request, and respect reduced-motion settings for the signal reveal.
 2. **4-Cell KPI Strip:**
    - Four equal `KpiCell` compartments separated by `1px` `--border-hairline` dividers (e.g., Treasury NAV, Realized / Marked PnL, Active Epoch & Rebalance Status, x402 Paid Requests / Sweep Volume).
 3. **7 / 5 Asymmetric Main Grid:**

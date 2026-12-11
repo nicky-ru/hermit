@@ -1,41 +1,86 @@
 import { useState } from 'react';
 import crabAnimation from './assets/hermit-crab.gif';
 import tidepoolImage from './assets/hermit-tidepool.jpg';
-import { SourceValue } from './evidence.js';
+import { HashLink, SourceValue, TxLink } from './evidence.js';
 import { mockProof } from './fixtures/mock-proof.js';
-import { bps, dollars } from './format.js';
-import type { Citation } from './model.js';
-import { Button, Panel, StatusPill } from './ui/index.js';
+import { bps, dollars, explorer } from './format.js';
+import type { Citation, Proof } from './model.js';
+import { Button, DataTable, KpiCell, Panel, StatusPill } from './ui/index.js';
 
-export function Landing() {
+export function Landing({
+  proof,
+  loading = false,
+}: {
+  proof: Proof | null;
+  loading?: boolean;
+}) {
   const sample = mockProof.strip[0];
   const [playing, setPlaying] = useState(false);
 
   return (
     <section className="landing" aria-labelledby="landing-title">
       <div className="landing-intro">
-        <p className="section-label">Pay-per-call research on Base</p>
+        <p className="section-label">Skin in the game on testnet</p>
         <h1 id="landing-title">
-          Check the price before you swap tokenized stocks.
+          A research agent that invests in its own signals.
         </h1>
         <p className="landing-summary">
-          Hermit compares prices on Aerodrome with Coinbase’s reference values.
-          See the premium or discount, check how fresh the reference is, and
-          follow the sources before you trade.
+          Hermit researches tokenized stocks on Base, sells cited signals per
+          request, and can act on its own calls through a public Base Sepolia
+          treasury. Follow the holdings, P&amp;L, and rebalance receipts.
         </p>
         <nav className="landing-actions" aria-label="Get started">
-          <Button href="/playground" variant="primary">
+          <Button
+            href={
+              proof?.treasury
+                ? (explorer(84532, proof.treasury.address, 'address') ??
+                  '#treasury')
+                : '#treasury'
+            }
+            variant="primary"
+          >
+            Check the wallet
+          </Button>
+          <Button href="/playground">
             Try Buy &amp; Watch <span aria-hidden="true">↗</span>
           </Button>
-          <Button href="#research-desk">Explore the Research Desk</Button>
+          <Button href="#research-desk" variant="ghost">
+            Research Desk
+          </Button>
           <Button href="/llms.txt" variant="ghost">
             Agent quickstart
           </Button>
         </nav>
         <p className="landing-scope muted">
-          Live Base market data · Testnet payments and execution
+          Live Base market data · Testnet USDC payments and execution
         </p>
       </div>
+      <TreasurySnapshot proof={proof} loading={loading} />
+      <section className="landing-products" aria-label="Research products">
+        <div>
+          <h2>
+            Ticker signal <span className="mono">$0.05</span>
+          </h2>
+          <p>
+            Check a token’s price gap and reference freshness before a swap.
+          </p>
+        </div>
+        <div>
+          <h2>
+            Basket brief <span className="mono">$0.25</span>
+          </h2>
+          <p>
+            See proposed weights, cited rationales, and the agent’s tool trace.
+          </p>
+        </div>
+        <div>
+          <h2>For agents</h2>
+          <p>Pay per request in USDC via x402. No account or API key.</p>
+          <a href="/discovery/resources">
+            Discover endpoints <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+      </section>
       {sample && (
         <Panel accent className="landing-sample">
           <div className="landing-art">
@@ -79,32 +124,101 @@ export function Landing() {
           </div>
         </Panel>
       )}
-      <section className="landing-products" aria-label="Research products">
-        <div>
-          <h2>
-            Ticker signal <span className="mono">$0.05</span>
-          </h2>
-          <p>
-            Check a token’s price gap and reference freshness before a swap.
-          </p>
-        </div>
-        <div>
-          <h2>
-            Basket brief <span className="mono">$0.25</span>
-          </h2>
-          <p>
-            See proposed weights, cited rationales, and the agent’s tool trace.
-          </p>
-        </div>
-        <div>
-          <h2>For agents</h2>
-          <p>Pay per request in USDC via x402. No account or API key.</p>
-          <a href="/discovery/resources">
-            Discover endpoints <span aria-hidden="true">↗</span>
-          </a>
-        </div>
-      </section>
     </section>
+  );
+}
+
+function TreasurySnapshot({
+  proof,
+  loading,
+}: {
+  proof: Proof | null;
+  loading: boolean;
+}) {
+  const treasury = proof?.treasury;
+  const lastRebalance = proof?.transactionHistory.find(
+    (tx) => tx.kind === 'rebalance' && tx.network === 'eip155:84532',
+  );
+  return (
+    <div id="treasury" aria-busy={loading}>
+      <Panel
+        accent
+        title="Hermit’s treasury"
+        detail={<StatusPill tone="rail-blue">Base Sepolia</StatusPill>}
+      >
+        {treasury ? (
+          <>
+            <div className="panel-foot">
+              <span>Demo-sized treasury</span>
+              <HashLink value={treasury.address} chain={84532} type="address" />
+            </div>
+            <dl className="landing-treasury-metrics">
+              <KpiCell
+                label="On-chain NAV"
+                value={dollars(treasury.onchainNavUsdc)}
+                detail="Venue valuation"
+              />
+              <KpiCell
+                label="Realized P&L"
+                value={dollars(treasury.realizedPnlUsdc)}
+                detail="Indexed cost basis"
+              />
+              <KpiCell
+                label="Marked P&L"
+                value={dollars(treasury.markedPnlUsdc)}
+                detail="Base Mainnet marks"
+              />
+            </dl>
+            {!treasury.historyComplete && (
+              <p className="panel-foot">
+                PnL requires complete indexed accounting history.
+              </p>
+            )}
+            <DataTable
+              label="Current treasury holdings"
+              columns={[{ label: 'Asset' }, { label: 'Value', numeric: true }]}
+              rows={[
+                ...treasury.positions
+                  .filter(({ balance }) => balance > 0)
+                  .map((position) => ({
+                    key: position.address,
+                    cells: [
+                      <a
+                        key="asset"
+                        href={explorer(84532, position.address, 'address')}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {position.ticker ?? 'Token'} ↗
+                      </a>,
+                      dollars(position.valueUsdc),
+                    ],
+                  })),
+                { key: 'cash', cells: ['USDC', dollars(treasury.usdcBalance)] },
+              ]}
+              empty="No holdings observed."
+            />
+            <div className="panel-foot">
+              <span className="mono">Block {treasury.blockNumber}</span>
+              <span>
+                Last rebalance ·{' '}
+                {lastRebalance ? (
+                  <TxLink tx={lastRebalance} />
+                ) : (
+                  'None observed'
+                )}
+              </span>
+            </div>
+          </>
+        ) : (
+          <p className="panel-body muted">
+            {loading
+              ? 'Loading treasury from Base Sepolia…'
+              : 'Treasury data is unavailable.'}
+          </p>
+        )}
+      </Panel>
+    </div>
   );
 }
 
