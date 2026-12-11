@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ERC8004_REPUTATION } from '@hermit/base-stocks';
+import { ERC8004_REPUTATION, paidResearch } from '@hermit/base-stocks/erc8004';
 import {
   decodePaymentSignatureHeader,
   encodePaymentRequiredHeader,
@@ -32,7 +32,6 @@ import {
 import type { PaymentRecord, Store } from './store.js';
 import { networks, type Payments } from './x402-facilitator.js';
 
-const prices = { signal: '50000', brief: '250000' } as const;
 const chains = z.enum(['base-sepolia', 'unichain-sepolia']);
 const buySchema = z.discriminatedUnion('tier', [
   z.object({
@@ -113,8 +112,8 @@ export async function createApp(deps: {
   });
   app.use(express.json({ limit: '8kb' }));
   const [signalTerms, briefTerms] = await Promise.all([
-    payments.requirements(prices.signal),
-    payments.requirements(prices.brief),
+    payments.requirements(paidResearch.signal.amount),
+    payments.requirements(paidResearch.brief.amount),
   ]);
 
   const describe = (checkout: Checkout) =>
@@ -123,9 +122,9 @@ export async function createApp(deps: {
       {
         url: new URL(checkout.path, publicUrl).href,
         description:
-          checkout.tier === 'brief'
-            ? 'Cited basket brief'
-            : 'Cited market signal',
+          checkout.ticker === undefined
+            ? paidResearch.brief.description
+            : paidResearch.signal.description(checkout.ticker),
         mimeType: 'application/json',
       },
     );
@@ -135,9 +134,9 @@ export async function createApp(deps: {
         typeof input === 'string' && item.toLowerCase() === input.toLowerCase(),
     );
     if (!ticker) throw new ApiError(404, 'Ticker is outside the active basket');
-    return { tier: 'signal', ticker, path: `/x402/signal/${ticker}` };
+    return { tier: 'signal', ticker, path: paidResearch.signal.path(ticker) };
   };
-  const brief: Checkout = { tier: 'brief', path: '/x402/brief' };
+  const brief: Checkout = { tier: 'brief', path: paidResearch.brief.path };
 
   async function paid(req: Request, res: Response, checkout: Checkout) {
     if (req.method !== 'GET')
@@ -304,23 +303,29 @@ export async function createApp(deps: {
     res.type('image/svg+xml').send(profileImage),
   );
   app.get('/.well-known/agent-registration.json', (_req, res) =>
-    res.json(registrationDocument(publicUrl, metadataUrl, agentId)),
+    res.json(registrationDocument(publicUrl, metadataUrl, agentId, basket)),
   );
   app.get('/discovery/resources', async (_req, res) => {
-    const challenges = await Promise.all(
-      [brief, ...basket.map(signalPath)].map(describe),
+    const items = await Promise.all(
+      [brief, ...basket.map(signalPath)].map(async (checkout) => {
+        const { resource, accepts } = await describe(checkout);
+        return {
+          resource: resource.url,
+          description: resource.description,
+          type: 'http',
+          x402Version: 2,
+          accepts,
+          metadata: {
+            method: 'GET',
+            mimeType: 'application/json',
+            tier: checkout.tier,
+            ...(checkout.ticker ? { ticker: checkout.ticker } : {}),
+            capabilities: paidResearch[checkout.tier].capabilities,
+          },
+        };
+      }),
     );
-    res.json({
-      x402Version: 2,
-      items: challenges.map(({ resource, accepts }) => ({
-        resource: resource.url,
-        description: resource.description,
-        type: 'http',
-        x402Version: 2,
-        accepts,
-        metadata: { method: 'GET', mimeType: 'application/json' },
-      })),
-    });
+    res.json({ x402Version: 2, items });
   });
   app.get('/api/proof', async (_req, res) => {
     const [proof, registry, executions] = await Promise.all([
@@ -352,7 +357,7 @@ export async function createApp(deps: {
         }),
       ),
       identity: {
-        ...registrationDocument(publicUrl, metadataUrl, agentId),
+        ...registrationDocument(publicUrl, metadataUrl, agentId, basket),
         reputationRegistry: ERC8004_REPUTATION,
         onchain: registry ?? null,
       },

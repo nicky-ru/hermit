@@ -1,4 +1,5 @@
 import { parseAbi } from 'viem';
+import strategy from './strategy.default.json' with { type: 'json' };
 
 export const ERC8004_IDENTITY = '0x8004A818BFB912233c491871b3d84c89A494BD9e';
 export const ERC8004_REPUTATION = '0x8004B663056A597Dffe9eCcC1965A193B7388713';
@@ -17,15 +18,103 @@ export const reputationRegistryAbi = parseAbi([
   'function getSummary(uint256 agentId, address[] clientAddresses, string tag1, string tag2) view returns (uint64 count, int128 summaryValue, uint8 summaryValueDecimals)',
 ]);
 
-export function agentRegistration(publicUrl: string, agentId?: string) {
+export const paidResearch = {
+  brief: {
+    path: '/x402/brief',
+    amount: '250000',
+    description:
+      'Cited B20 basket brief with strategy action, proposed weights, and investigation trace.',
+    capabilities: [
+      'basket-research',
+      'allocation-analysis',
+      'investigation-trace',
+    ],
+  },
+  signal: {
+    path: (ticker: string) => `/x402/signal/${encodeURIComponent(ticker)}`,
+    amount: '50000',
+    description: (ticker: string) =>
+      `Cited ${ticker} signal with Coinbase NAV, Aerodrome spot, spread, and staleness.`,
+    capabilities: ['ticker-research', 'market-dislocation', 'source-citations'],
+  },
+} as const;
+
+export function agentRegistration(
+  publicUrl: string,
+  agentId?: string,
+  basket: readonly string[] = strategy.basket,
+) {
+  const service = (
+    name: string,
+    path: string,
+    description: string,
+    capabilities: readonly string[],
+    method: 'GET' | 'POST' = 'GET',
+    x402Support = false,
+  ) => ({
+    name,
+    endpoint: new URL(path, publicUrl).href,
+    description,
+    capabilities,
+    method,
+    x402Support,
+  });
   return {
     type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1',
     name: 'Hermit',
     description:
-      'Cited tokenized-stock market structure research and testnet treasury proof.',
+      'Hermit researches tokenized-stock price dislocations using Coinbase NAV and Aerodrome spot on Base. Agents can buy cited ticker signals and basket analyses using x402 testnet USDC on Base Sepolia or Unichain Sepolia. Public proof shows observed settlement and treasury execution.',
     image: new URL('/.well-known/hermit.svg', publicUrl).href,
     services: [
-      { name: 'web', endpoint: new URL('/api/proof', publicUrl).href },
+      service(
+        'web',
+        '/',
+        'Research Desk with market observations and treasury proof.',
+        ['research-desk'],
+      ),
+      service(
+        'playground',
+        '/playground',
+        'Browser checkout and execution tracker for the demo buyer.',
+        ['demo-checkout', 'execution-tracking'],
+      ),
+      service(
+        'public-proof',
+        '/api/proof',
+        'Public market observations, call summaries, observed execution, and grades.',
+        ['market-observations', 'treasury-proof', 'outcome-grading'],
+      ),
+      service(
+        'x402-discovery',
+        '/discovery/resources',
+        'Machine-readable catalog of active paid resources and their x402 payment terms.',
+        ['paid-resource-discovery', 'x402-payment-terms'],
+      ),
+      service(
+        'x402-brief',
+        paidResearch.brief.path,
+        paidResearch.brief.description,
+        paidResearch.brief.capabilities,
+        'GET',
+        true,
+      ),
+      ...basket.map((ticker) =>
+        service(
+          `x402-signal-${ticker.toLowerCase()}`,
+          paidResearch.signal.path(ticker),
+          paidResearch.signal.description(ticker),
+          paidResearch.signal.capabilities,
+          'GET',
+          true,
+        ),
+      ),
+      service(
+        'feedback-metadata',
+        '/api/feedback/payload',
+        'Returns an ERC-8004 feedback payload and URI for a confirmed payment. Send JSON with chainId, txHash, and value.',
+        ['erc8004-feedback', 'proof-of-payment'],
+        'POST',
+      ),
     ],
     x402Support: true,
     active: true,

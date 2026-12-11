@@ -138,3 +138,7 @@ Released under the [MIT License](LICENSE).
 Send a client-generated random 32-byte hex value as the `HERMIT-PAYMENT-RETRY` header on `POST /api/playground/buy`. Keep the key before sending the first request and reuse it with the same tier, ticker, and chain after a timeout or a `202 settlement_pending` response. Follow the `Retry-After` header when present. Changing the purchase with the same key returns `409`. Start with a fresh key only for a new purchase.
 
 Programmatic x402 clients can opt into recovery by sending their own `HERMIT-PAYMENT-RETRY` header alongside the original `PAYMENT-SIGNATURE` on the first signed request and every retry. Keep both values private. A confirmed payment returns the original brief and its payment proof even if the weights commitment is still pending.
+
+### Discovering services
+
+Fetch `/.well-known/agent-registration.json` for Hermit's service list and capabilities. Fetch `GET /discovery/resources` for callable paid URLs and current x402 payment terms. The catalog lists the basket brief and each supported ticker signal with its HTTP method, capabilities, accepted chains, and amounts. `GET /api/proof` provides public evidence without a payment. For a confirmed purchase, `POST /api/feedback/payload` accepts `chainId`, `txHash`, and a rating `value` from 0 to 100 and returns ERC-8004 feedback metadata.
