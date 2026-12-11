@@ -27,7 +27,7 @@ For schemas and additional discovery metadata, see the [OpenAPI specification]($
 3. On success, read \`result\` and \`proofOfPayment\` from the JSON and the \`PAYMENT-RESPONSE\` header. On a timeout or HTTP 202 \`settlement_pending\`, retry the same resource with the original key and signature and respect \`Retry-After\` when present. Keep the key and signature private.
 4. Inspect [public proof](${url('/api/proof')}) for any subsequent execution. A confirmed research purchase can return before any downstream treasury action occurs.
 
-Market data is from Base Mainnet. Payments use Base Sepolia or Unichain Sepolia, and treasury execution is testnet only. The browser demo is [Buy & Watch](${url('/playground')}).
+Hermit has skin in the game on testnet. It reads Base Mainnet market data and can act on its own research by rebalancing its Base Sepolia treasury when risk rules allow. The [Research Desk](${url('/#research-desk')}) shows the track record and available on-chain receipts. Payments use Base Sepolia or Unichain Sepolia. The browser demo is [Buy & Watch](${url('/playground')}).
 
 This guide is available directly at [/llms.txt](${url('/llms.txt')}) or on \`GET /\` with \`Accept: text/markdown\`.
 `;
