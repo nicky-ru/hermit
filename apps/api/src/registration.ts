@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
   agentRegistration,
   ERC8004_IDENTITY,
@@ -13,8 +14,11 @@ import {
 } from 'viem';
 import type { PaymentRecord, SignedFeedback } from './store.js';
 
-export const profileImage =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="3" fill="#f9f7f3"/><path d="M6 12c0-3 2.5-5 6-5s6 2 6 5v3c0 2-2.7 3-6 3s-6-1-6-3v-3Zm0 2-4-2V8m16 6 4-2V8M2 8V6m0 2 2-2m18 2V6m0 2-2-2M8 17l-3 3m11-3 3 3M10 10h.01M14 10h.01" fill="none" stroke="#a83c17" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const logo = readFileSync(
+  new URL('./assets/hermit-logo.png', import.meta.url),
+  'base64',
+);
+export const profileImage = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><image width="192" height="192" href="data:image/png;base64,${logo}"/></svg>`;
 
 export function registrationDocument(
   publicUrl: string,

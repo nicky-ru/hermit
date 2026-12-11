@@ -257,6 +257,9 @@ importers:
       '@fontsource/geist-mono':
         specifier: ^5.3.1
         version: 5.3.1
+      '@vercel/functions':
+        specifier: ^3.12.2
+        version: 3.12.2(ws@8.23.1)
       react:
         specifier: ^19.3.1
         version: 19.3.1

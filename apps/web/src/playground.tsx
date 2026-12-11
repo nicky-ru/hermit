@@ -249,7 +249,7 @@ export function Playground({
           <Pipeline
             checkout={checkout}
             chain={order.chain}
-            history={proof?.transactionHistory ?? []}
+            proof={proof}
             outcome={outcome}
           />
         </Panel>
@@ -433,23 +433,22 @@ function CommitmentStatus({
 function Pipeline({
   checkout,
   chain,
-  history,
+  proof,
   outcome,
 }: {
   checkout: CheckoutState;
   chain: Rail;
-  history: readonly Tx[];
+  proof: Proof | null;
   outcome?: TreasuryOutcome | null | undefined;
 }) {
   const confirmed = checkout.status === 'paid' ? checkout.purchase : undefined;
   const receipt = confirmed?.proofOfPayment;
   const brief =
     confirmed && 'action' in confirmed.result ? confirmed.result : undefined;
-  const commitHash = outcome?.commitment?.txHash ?? brief?.commitment?.txHash;
-  const { sweep, callback } = pipelineEvidence(
-    receipt,
-    history,
-    commitHash ?? undefined,
+  const { sweep, callback, commitHash } = pipelineEvidence(
+    confirmed,
+    proof,
+    outcome,
   );
   const fillTx = outcome?.fills[0]?.txHash ?? outcome?.rebalance?.txHash;
   const rebalanceLabel = outcome?.fills.length
@@ -572,13 +571,24 @@ function SettlementStep({
 }
 
 function pipelineEvidence(
-  receipt: Purchase['proofOfPayment'] | undefined,
-  history: readonly Tx[],
-  commitHash: string | undefined,
+  purchase: Purchase | undefined,
+  proof: Proof | null,
+  outcome: TreasuryOutcome | null | undefined,
 ) {
+  const receipt = purchase?.proofOfPayment;
+  const brief =
+    purchase && 'action' in purchase.result ? purchase.result : undefined;
+  const recorded =
+    receipt &&
+    brief &&
+    proof?.executions?.find(
+      (execution) =>
+        execution.paymentTx.toLowerCase() === receipt.txHash.toLowerCase() &&
+        execution.thesisHash?.toLowerCase() === brief.thesisHash.toLowerCase(),
+    );
   const related = (kind: string, source?: string) =>
     source
-      ? history.find(
+      ? proof?.transactionHistory.find(
           (tx) =>
             tx.kind === kind &&
             tx.sourceTxHash?.toLowerCase() === source.toLowerCase(),
@@ -586,12 +596,18 @@ function pipelineEvidence(
       : undefined;
   const sweep =
     receipt?.chainId === 1301
-      ? related('tidepoolSweep', receipt.txHash)
+      ? (recorded?.payout?.receipt ?? related('tidepoolSweep', receipt.txHash))
       : undefined;
+  const commitHash =
+    outcome?.commitment?.txHash ??
+    recorded?.commitment?.hash ??
+    brief?.commitment?.txHash;
   return {
     sweep,
+    commitHash,
     callback:
-      related('reactiveCallback', commitHash) ??
+      recorded?.callback ??
+      related('reactiveCallback', commitHash ?? undefined) ??
       related(
         'reactiveCallback',
         sweep?.hash ??

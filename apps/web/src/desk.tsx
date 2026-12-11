@@ -55,7 +55,7 @@ export function Desk({
       <div className="page-title">
         <div>
           <div className="section-label">Hermit / Market structure</div>
-          <h1>Research Desk</h1>
+          <h2>Research Desk</h2>
           <p>Tokenized equity dislocations and public treasury proof.</p>
         </div>
         {latest && (
@@ -502,6 +502,10 @@ function TrackRecord({
   const outcome = fixtureOutcome ?? liveOutcome;
   return (
     <>
+      <p className="panel-foot">
+        Call grades use Base Mainnet price marks. Treasury P&amp;L above uses
+        indexed trades and accounting history.
+      </p>
       <DataTable
         label="Committed call history"
         columns={[
@@ -590,7 +594,7 @@ export function DeskLoading() {
       <div className="page-title">
         <div>
           <div className="section-label">Hermit / Market structure</div>
-          <h1>Research Desk</h1>
+          <h2>Research Desk</h2>
         </div>
       </div>
       <Panel>

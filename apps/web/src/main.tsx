@@ -4,6 +4,7 @@ import '@fontsource/geist/latin-600.css';
 import '@fontsource/geist-mono/latin-400.css';
 import './styles/tokens.css';
 import './styles/desk.css';
+import './styles/landing.css';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Desk, DeskLoading } from './desk.js';
@@ -14,6 +15,7 @@ import {
   mockPurchase,
   mockUpdate,
 } from './fixtures/mock-proof.js';
+import { Landing } from './landing.js';
 import { useCheckout, usePayee, useProof, useTreasuryOutcome } from './live.js';
 import type { CheckoutState, Order, Proof } from './model.js';
 import { Playground } from './playground.js';
@@ -26,25 +28,30 @@ function App() {
     <>
       <Telemetry proof={proof} playground={playground} />
       <main className="shell">
-        {error || proof?.degraded.length ? (
-          <div className="notice live-notice" role="status">
-            <span>
-              {[error, ...(proof?.degraded ?? [])].filter(Boolean).join(' · ')}
-            </span>
-            <Button onClick={reload}>Retry proof</Button>
-          </div>
-        ) : null}
-        {playground ? (
-          <LivePlayground proof={proof} reload={reload} />
-        ) : proof ? (
-          <Desk proof={proof} />
-        ) : error ? (
-          <Panel title="Research Desk">
-            <p className="empty">Public proof is unavailable.</p>
-          </Panel>
-        ) : (
-          <DeskLoading />
-        )}
+        {!playground && <Landing proof={proof} loading={!proof && !error} />}
+        <div id={playground ? undefined : 'research-desk'}>
+          {error || proof?.degraded.length ? (
+            <div className="notice live-notice" role="status">
+              <span>
+                {[error, ...(proof?.degraded ?? [])]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              <Button onClick={reload}>Retry proof</Button>
+            </div>
+          ) : null}
+          {playground ? (
+            <LivePlayground proof={proof} reload={reload} />
+          ) : proof ? (
+            <Desk proof={proof} />
+          ) : error ? (
+            <Panel title="Research Desk">
+              <p className="empty">Public proof is unavailable.</p>
+            </Panel>
+          ) : (
+            <DeskLoading />
+          )}
+        </div>
       </main>
       <Footer />
     </>
@@ -126,7 +133,12 @@ function FixtureApp() {
             onFeedback={() => undefined}
           />
         ) : (
-          <Desk proof={proof} fixtureOutcome={mockFilledOutcome} />
+          <>
+            <Landing proof={proof} />
+            <div id="research-desk">
+              <Desk proof={proof} fixtureOutcome={mockFilledOutcome} />
+            </div>
+          </>
         )}
       </main>
       <Footer />
@@ -159,19 +171,7 @@ function Telemetry({
     <header className="telemetry">
       <div className="shell telemetry-inner">
         <a href="/" className="brand" aria-label="Hermit Research Desk">
-          <svg
-            aria-hidden="true"
-            width="23"
-            height="20"
-            viewBox="0 0 24 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M6 10c0-3 2.5-5 6-5s6 2 6 5v3c0 2-2.7 3-6 3s-6-1-6-3v-3Zm0 2-4-2V6m16 6 4-2V6M2 6V4m0 2 2-2m18 2V4m0 2-2-2M8 15l-3 3m11-3 3 3M10 8h.01M14 8h.01" />
-          </svg>
+          <img src="/.well-known/hermit.svg" alt="" width="28" height="28" />
           <span>Hermit</span>
         </a>
         <div className="telemetry-status">
@@ -201,7 +201,7 @@ function Telemetry({
           </StatusPill>
         </div>
         <Button
-          href={playground ? '/' : '/playground'}
+          href={playground ? '/#research-desk' : '/playground'}
           variant={playground ? 'secondary' : 'primary'}
         >
           {playground ? '← Research Desk' : 'Buy & Watch Playground ↗'}
