@@ -11,7 +11,7 @@ import {
   TxLink,
   weight,
 } from './evidence.js';
-import { dollars, safeUrl, time } from './format.js';
+import { bps, dollars, safeUrl, time } from './format.js';
 import type {
   Assessment,
   Brief,
@@ -782,12 +782,80 @@ function PurchaseResearch({
           </span>
         )}
       </div>
-      {result.blockers.length > 0 && (
+      {result.offHours && (
+        <div className="panel-body">
+          <p>{result.offHours.message}</p>
+          {result.offHours.markets.map(
+            ({
+              ticker,
+              reference,
+              spot,
+              gapBps,
+              stance,
+              poolReserveUsdc,
+              slippage,
+            }) => (
+              <div key={ticker}>
+                <strong>{ticker}</strong>
+                {reference && (
+                  <p>
+                    Using {reference.day}’s Coinbase NAV as the close reference
+                    at{' '}
+                    <a className="mono" href={safeUrl(reference.sourceUrl)}>
+                      {dollars(reference.price)}
+                    </a>{' '}
+                    per token, observed at{' '}
+                    <ObservedAt at={reference.observedAt} />.
+                  </p>
+                )}
+                {spot && (
+                  <p>
+                    Aerodrome spot{' '}
+                    <a className="mono" href={safeUrl(spot.sourceUrl)}>
+                      {dollars(spot.price)}
+                    </a>{' '}
+                    {gapBps !== undefined && (
+                      <span className="mono">
+                        ({bps(gapBps)} vs. reference)
+                      </span>
+                    )}
+                  </p>
+                )}
+                {spot && poolReserveUsdc !== undefined && (
+                  <p>
+                    Pool reserve{' '}
+                    <a className="mono" href={safeUrl(spot.sourceUrl)}>
+                      {dollars(poolReserveUsdc)}
+                    </a>
+                  </p>
+                )}
+                {spot &&
+                  slippage?.map((quote) => (
+                    <p key={quote.buyUsdc}>
+                      <a className="mono" href={safeUrl(spot.sourceUrl)}>
+                        {quote.buyUsdc} USDC buy · {bps(quote.bps)} slippage
+                      </a>
+                    </p>
+                  ))}
+                {stance && (
+                  <p>
+                    {stance === 'wait'
+                      ? 'Wait. The token is trading at a premium above the off-hours band.'
+                      : 'Neutral.'}
+                  </p>
+                )}
+              </div>
+            ),
+          )}
+          <p>{result.offHours.treasuryMessage}</p>
+        </div>
+      )}
+      {!result.offHours && result.blockers.length > 0 && (
         <p className="panel-body signal-warn">
           Strategy gates · {result.blockers.join(' · ')}
         </p>
       )}
-      {'assessment' in result && result.assessment && (
+      {!result.offHours && 'assessment' in result && result.assessment && (
         <div className="panel-body">
           <p>
             <StancePill stance={result.assessment.stance} />{' '}
@@ -806,9 +874,10 @@ function PurchaseResearch({
             </strong>
             <HashLink value={brief.thesisHash} />
           </div>
-          {brief.actionReason && (
+          {!brief.offHours && brief.actionReason && (
             <p className="panel-body">{brief.actionReason.message}</p>
           )}
+          {brief.rationale && <p className="panel-body">{brief.rationale}</p>}
           {brief.treasuryAtDecision && (
             <TreasurySnapshot snapshot={brief.treasuryAtDecision} />
           )}
@@ -828,7 +897,7 @@ function PurchaseResearch({
           {brief.coverage && (
             <BriefCoverage coverage={brief.coverage} outcome={outcome} />
           )}
-          {rows && rows.length > 0 && (
+          {!brief.offHours && rows && rows.length > 0 && (
             <ul className="allocations">
               {rows.map((item) => {
                 const target = proposed

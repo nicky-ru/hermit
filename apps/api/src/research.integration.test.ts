@@ -121,22 +121,35 @@ it('serves a point-in-time paid HOLD without exposing holdings as targets', asyn
       };
     },
   });
+  let observedAt = spotAt;
+  let currentStock = stock;
+  let currentSpot = mark.spot;
+  const executionQuotes = {
+    quoteSizes: vi.fn(),
+    balance: vi.fn(),
+    allowance: vi.fn(),
+    simulate: vi.fn(),
+  };
   const research = createResearch({
+    executionQuotes,
     spec,
     model,
     store,
     treasury,
     proofUrl: sourceUrl,
-    clock: () => new Date(spotAt),
+    clock: () => new Date(observedAt),
     aerodrome: {
       read: async () => ({
-        marks: [mark],
-        observedAt: spotAt,
+        marks: [{ ...mark, observedAt, spot: currentSpot }],
+        observedAt,
         blockNumber: 50n,
       }),
-      quoteBuy: vi.fn(),
+      quoteBuy: vi.fn(async (_, size) => {
+        if (size === 500_000_000n) throw new Error('Quote failed');
+        return 8;
+      }),
     },
-    stocks: async () => [stock],
+    stocks: async () => [currentStock],
   });
   try {
     const result = await research.brief('synthetic');
@@ -190,6 +203,67 @@ it('serves a point-in-time paid HOLD without exposing holdings as targets', asyn
       observations: 1,
       thresholds: { avoid: 1 },
     });
+    observedAt = '2000-01-08T06:00:00.000Z';
+    const friday = '2000-01-07T21:10:00.000Z';
+    currentStock = { ...stock, nav_price_updated_at: friday };
+    currentSpot = 100.5;
+    const weekend = await research.brief('weekend');
+    expect(weekend.commit).toBeUndefined();
+    expect(weekend.body).toMatchObject({
+      action: 'PAUSE_OFF_HOURS',
+      offHours: {
+        markets: [
+          {
+            reference: {
+              day: 'Friday',
+              observedAt: friday,
+              price: 100,
+              sourceUrl,
+            },
+            spot: { price: 100.5, sourceUrl },
+            gapBps: 50,
+            stance: 'wait',
+            slippage: [{ buyUsdc: 100, bps: 8 }],
+          },
+        ],
+      },
+    });
+    expect(weekend.body.offHours?.markets[0]?.slippage).toHaveLength(1);
+    expect((await research.signal('TEST')).offHours).toEqual(
+      weekend.body.offHours,
+    );
+    const draft = await research.tradeDraft({
+      ticker: 'TEST',
+      side: 'buy',
+      wallet: address,
+      budgetUsdc: '1000000',
+      position: '0',
+      positionCap: '100000000',
+      horizonHours: 1,
+      maxSlippageBps: 50,
+      maxPriceImpactBps: 100,
+    });
+    expect(draft).toMatchObject({
+      status: 'no_trade',
+      reason: expect.stringContaining('+50 bps'),
+      offHours: weekend.body.offHours,
+    });
+    expect(draft).not.toHaveProperty('transaction');
+    expect(executionQuotes.balance).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+
+    observedAt = '2000-01-08T06:01:00.000Z';
+    currentSpot = 99.4;
+    expect((await research.signal('TEST')).offHours?.markets[0]).toMatchObject({
+      gapBps: -60,
+      stance: 'neutral',
+    });
+    observedAt = '2000-01-08T06:02:00.000Z';
+    currentStock = { ...stock, nav_price: null };
+    const partial = (await research.signal('TEST')).offHours?.markets[0];
+    expect(partial).toHaveProperty('spot');
+    expect(partial).not.toHaveProperty('reference');
+    expect(partial).not.toHaveProperty('gapBps');
   } finally {
     store.close();
   }

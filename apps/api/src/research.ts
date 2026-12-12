@@ -24,6 +24,7 @@ import {
 } from '@hermit/base-stocks';
 import type { LanguageModel } from 'ai';
 import { formatUnits } from 'viem';
+import { allocationRationale } from './agent-quickstart.js';
 import {
   boundedRead,
   citedObservation,
@@ -31,6 +32,7 @@ import {
   summarizeTools,
 } from './evidence-response.js';
 import { isRegularMarketHours } from './market-hours.js';
+import { offHours, offHoursDraftReason } from './off-hours.js';
 import {
   observationBucketMs,
   type ResearchObservation,
@@ -198,6 +200,17 @@ export function createResearch(input: {
     }
   }
 
+  const closed = (market: StockSnapshot) =>
+    !spec.allowOffHoursRebalance && !market.isMarketOpen;
+  const closedResearch = (market: StockSnapshot, tickers: readonly string[]) =>
+    offHours(
+      market,
+      tickers,
+      aerodrome,
+      spec.bands.offHours.exitBps,
+      (spec.staleSpotMinutes ?? spec.targetTtlMinutes) * 60_000,
+    );
+
   async function getSignal(ticker: string, market: StockSnapshot) {
     const { cards, stance, blockers, isMarketOpen, assessments, validUntil } =
       await collect([ticker], market);
@@ -356,11 +369,15 @@ export function createResearch(input: {
       ]);
     },
     async signal(ticker: string) {
-      const signal = await getSignal(ticker, await snapshot());
-      if (!signal.nav || !signal.spot)
+      const market = await snapshot();
+      const signal = await getSignal(ticker, market);
+      if (!closed(market) && (!signal.nav || !signal.spot))
         throw new Error('Live NAV or Aerodrome spot unavailable');
       return {
         ...signal,
+        ...(closed(market) && {
+          offHours: await closedResearch(market, [ticker]),
+        }),
         latestThesisHash: (await store.latestCall(true))?.thesisHash ?? null,
       };
     },
@@ -368,6 +385,22 @@ export function createResearch(input: {
       if (!input.executionQuotes)
         throw new Error('Execution quote reader unavailable');
       const market = await snapshot();
+      if (
+        !spec.allowOffHoursRebalance &&
+        (closed(market) || !isRegularMarketHours(clock()))
+      ) {
+        const weekend = await closedResearch(market, [order.ticker]);
+        return {
+          ticker: order.ticker,
+          side: order.side,
+          chainId: 8453,
+          blockNumber: market.blockNumber.toString(),
+          horizonHours: order.horizonHours,
+          status: 'no_trade' as const,
+          reason: offHoursDraftReason(weekend),
+          offHours: weekend,
+        };
+      }
       const [evidence, summaries] = await Promise.all([
         collect([order.ticker], market),
         Promise.resolve()
@@ -425,7 +458,10 @@ export function createResearch(input: {
         })),
       );
       backendReads += 3;
-      if (!evidence.cards.some((card) => card.metric === 'dislocation_bps')) {
+      if (
+        !closed(market) &&
+        !evidence.cards.some((card) => card.metric === 'dislocation_bps')
+      ) {
         throw new Error('No live dislocations available');
       }
       const evidenceMs = performance.now() - started;
@@ -562,6 +598,10 @@ export function createResearch(input: {
       return {
         body: {
           ...publishedDecision,
+          rationale: allocationRationale,
+          ...(closed(market) && {
+            offHours: await closedResearch(market, spec.basket),
+          }),
           citations: Object.fromEntries(
             Object.entries(citations).map(([key, card]) => [
               key,

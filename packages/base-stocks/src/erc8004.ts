@@ -30,7 +30,7 @@ export const paidResearch = {
     path: '/x402/brief',
     amount: '250000',
     description:
-      'Cited B20 basket brief with strategy action, proposed weights, and investigation trace.',
+      'Cited B20 basket brief with strategy action, proposed weights, and investigation trace. Off-hours purchases return market-closed research.',
     capabilities: [
       'basket-research',
       'allocation-analysis',

@@ -128,11 +128,22 @@ export function TreasuryResult({
   outcome,
   thesisHash,
   settledWithoutUpdate = false,
+  publicDesk = false,
 }: {
   outcome: TreasuryOutcome | null | undefined;
   thesisHash: string;
   settledWithoutUpdate?: boolean;
+  publicDesk?: boolean;
 }) {
+  if (
+    publicDesk &&
+    outcome?.status !== 'filled' &&
+    outcome?.status !== 'zero_swap_rebalance'
+  )
+    return null;
+  const windows = (outcome?.windows ?? []).filter(
+    (row) => !publicDesk || row.status === 'graded',
+  );
   return (
     <>
       <div className="panel-foot">
@@ -222,45 +233,47 @@ export function TreasuryResult({
             After-fill treasury performance ·{' '}
             <span className="mono">{outcome.sampleCount} graded windows</span>
           </div>
-          <DataTable
-            label="After-fill treasury performance"
-            columns={[
-              { label: 'Horizon' },
-              { label: 'Entry NAV', numeric: true },
-              { label: 'Ending NAV', numeric: true },
-              { label: 'External flows', numeric: true },
-              { label: 'Adjusted P&L', numeric: true },
-              { label: 'Evidence' },
-            ]}
-            rows={(outcome.windows ?? []).map((row) => ({
-              key: String(row.hours),
-              cells:
-                row.status === 'graded'
-                  ? [
-                      `${row.hours}h`,
-                      dollars(row.entryNavUsdc),
-                      dollars(row.endingNavUsdc),
-                      dollars(row.netExternalFlowUsdc),
-                      dollars(row.pnlUsdc),
-                      <a
-                        key="mark"
-                        className="mono"
-                        href={`https://sepolia.basescan.org/block/${row.markedBlockNumber}`}
-                      >
-                        {row.markedBlockNumber} ↗
-                      </a>,
-                    ]
-                  : [
-                      `${row.hours}h`,
-                      unavailable,
-                      unavailable,
-                      unavailable,
-                      unavailable,
-                      row.reason ?? 'Pending',
-                    ],
-            }))}
-            empty="Treasury grades are unavailable."
-          />
+          {(!publicDesk || windows.length > 0) && (
+            <DataTable
+              label="After-fill treasury performance"
+              columns={[
+                { label: 'Horizon' },
+                { label: 'Entry NAV', numeric: true },
+                { label: 'Ending NAV', numeric: true },
+                { label: 'External flows', numeric: true },
+                { label: 'Adjusted P&L', numeric: true },
+                { label: 'Evidence' },
+              ]}
+              rows={windows.map((row) => ({
+                key: String(row.hours),
+                cells:
+                  row.status === 'graded'
+                    ? [
+                        `${row.hours}h`,
+                        dollars(row.entryNavUsdc),
+                        dollars(row.endingNavUsdc),
+                        dollars(row.netExternalFlowUsdc),
+                        dollars(row.pnlUsdc),
+                        <a
+                          key="mark"
+                          className="mono"
+                          href={`https://sepolia.basescan.org/block/${row.markedBlockNumber}`}
+                        >
+                          {row.markedBlockNumber} ↗
+                        </a>,
+                      ]
+                    : [
+                        `${row.hours}h`,
+                        unavailable,
+                        unavailable,
+                        unavailable,
+                        unavailable,
+                        row.reason ?? 'Pending',
+                      ],
+              }))}
+              empty="Treasury grades are unavailable."
+            />
+          )}
         </>
       )}
     </>

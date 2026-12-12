@@ -52,16 +52,22 @@ function goodFriday(year: number) {
   );
 }
 
-export function isRegularMarketHours(now: Date) {
+function marketDate(now: Date) {
   const parts = Object.fromEntries(
     marketClock
       .formatToParts(now)
       .map(({ type, value }) => [type, Number(value)]),
   );
   const { year = 0, month = 0, day = 0, hour = 0, minute = 0 } = parts;
-  const date = utcDate(year, month, day);
+  return { date: utcDate(year, month, day), minutes: hour * 60 + minute };
+}
+
+function closingMinute(date: Date) {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
+  const day = date.getUTCDate();
   const weekday = date.getUTCDay();
-  if (weekday === 0 || weekday === 6) return false;
+  if (weekday === 0 || weekday === 6) return undefined;
 
   const thanksgiving = nthWeekday(year, 11, 4, 4);
   const memorialDay = utcDate(year, 5, 31);
@@ -78,11 +84,31 @@ export function isRegularMarketHours(now: Date) {
     observedDate(year, 12, 25),
   ];
   const timestamp = date.getTime();
-  if (holidays.includes(timestamp)) return false;
+  if (holidays.includes(timestamp)) return undefined;
   const earlyClose =
     timestamp === thanksgiving + dayMs ||
     (month === 7 && day === 3) ||
     (month === 12 && day === 24);
-  const minutes = hour * 60 + minute;
-  return minutes >= 9 * 60 + 30 && minutes < (earlyClose ? 13 : 16) * 60;
+  return (earlyClose ? 13 : 16) * 60;
+}
+
+export function isRegularMarketHours(now: Date) {
+  const { date, minutes } = marketDate(now);
+  return minutes >= 570 && minutes < (closingMinute(date) ?? 0);
+}
+
+export function closeReferenceDay(now: Date, observedAt: Date) {
+  if (observedAt > now || !Number.isFinite(observedAt.getTime())) return;
+  const { date, minutes } = marketDate(now);
+  const close = closingMinute(date);
+  if (close === undefined || minutes < close) {
+    do {
+      date.setUTCDate(date.getUTCDate() - 1);
+    } while (closingMinute(date) === undefined);
+  }
+  if (marketDate(observedAt).date.getTime() === date.getTime())
+    return date.toLocaleDateString('en-US', {
+      weekday: 'long',
+      timeZone: 'UTC',
+    });
 }

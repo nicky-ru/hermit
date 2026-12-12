@@ -232,6 +232,7 @@ async function fixture(
     return {
       body: {
         ...call.decision,
+        rationale: 'Fixture allocation.',
         allocations: call.decision.allocations,
         toolSummary: [],
         headlines: [],

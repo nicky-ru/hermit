@@ -19,7 +19,7 @@ import { Landing } from './landing.js';
 import { useCheckout, usePayee, useProof, useTreasuryOutcome } from './live.js';
 import type { CheckoutState, Order, Proof } from './model.js';
 import { Playground } from './playground.js';
-import { Button, Panel, StatusPill } from './ui/index.js';
+import { Button, StatusPill } from './ui/index.js';
 
 function App() {
   const playground = location.pathname === '/playground';
@@ -34,10 +34,13 @@ function App() {
       <main className="shell">
         {!playground && <Landing proof={proof} loading={!proof && !error} />}
         <div id={playground ? undefined : 'research-desk'}>
-          {error || proof?.degraded.length ? (
+          {error || (playground && proof?.degraded.length) ? (
             <div className="notice live-notice" role="status">
               <span>
-                {[error, ...(proof?.degraded ?? [])]
+                {(playground
+                  ? [error, ...(proof?.degraded ?? [])]
+                  : [error ? 'Could not load public proof.' : null]
+                )
                   .filter(Boolean)
                   .join(' · ')}
               </span>
@@ -48,11 +51,7 @@ function App() {
             <LivePlayground proof={proof} reload={reload} />
           ) : proof ? (
             <Desk proof={proof} />
-          ) : error ? (
-            <Panel title="Research Desk">
-              <p className="empty">Public proof is unavailable.</p>
-            </Panel>
-          ) : (
+          ) : error ? null : (
             <DeskLoading />
           )}
         </div>
@@ -193,26 +192,19 @@ function Telemetry({
               </StatusPill>
             </a>
           ) : (
-            <StatusPill>
-              ERC-8004 ·{' '}
-              {loading
-                ? 'Loading…'
-                : agent
-                  ? 'Check unavailable'
-                  : 'Unavailable'}
+            loading && <StatusPill>ERC-8004 · Loading…</StatusPill>
+          )}
+          {(loading || market !== undefined) && (
+            <StatusPill
+              tone={market === undefined ? 'neutral' : market ? 'pos' : 'warn'}
+            >
+              {market === undefined
+                ? 'Loading market status…'
+                : market
+                  ? 'NYSE Open'
+                  : 'Stale-NAV / Off-Hours'}
             </StatusPill>
           )}
-          <StatusPill
-            tone={market === undefined ? 'neutral' : market ? 'pos' : 'warn'}
-          >
-            {market === undefined
-              ? loading
-                ? 'Loading market status…'
-                : 'Market status unavailable'
-              : market
-                ? 'NYSE Open'
-                : 'Stale-NAV / Off-Hours'}
-          </StatusPill>
         </div>
         <Button
           href={playground ? '/#research-desk' : '/playground'}
