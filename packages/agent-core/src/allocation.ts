@@ -33,3 +33,35 @@ export function shadowTarget(
     ? next
     : undefined;
 }
+
+/** Validate a new target against the last committed targets. */
+export function targetPolicyReason(
+  basket: readonly string[],
+  stance: EvidenceBundle['stance'],
+  prior: Readonly<Record<string, number>> | undefined,
+  next: ReadonlyMap<string, number>,
+) {
+  const eligible = basket.filter((ticker) => stance[ticker] === 'OVERWEIGHT');
+  if (!eligible.length) return 'no_eligible_entry' as const;
+  if (
+    !prior ||
+    basket.some(
+      (ticker) =>
+        !Number.isSafeInteger(prior[ticker]) || (prior[ticker] ?? -1) < 0,
+    )
+  )
+    return 'target_baseline_unavailable' as const;
+  if (
+    basket.some((ticker) => {
+      const weight = next.get(ticker);
+      return (
+        weight === undefined ||
+        (stance[ticker] === 'NEUTRAL' && weight !== prior[ticker]) ||
+        (stance[ticker] === 'AVOID' && weight !== 0)
+      );
+    }) ||
+    !eligible.some((ticker) => (next.get(ticker) ?? 0) > (prior[ticker] ?? 0))
+  )
+    return 'target_policy_rejected' as const;
+  return undefined;
+}

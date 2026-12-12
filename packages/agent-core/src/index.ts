@@ -6,7 +6,7 @@ export {
   investigate,
   type ToolTrace,
 } from './agent.js';
-export { shadowTarget } from './allocation.js';
+export { shadowTarget, targetPolicyReason } from './allocation.js';
 export { hasValidSourceUrl, validateCitations } from './citations.js';
 export type { SignalCard, SignalCollector } from './collector.js';
 export {

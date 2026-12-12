@@ -3,7 +3,7 @@ import { MockLanguageModelV3 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { investigate } from './agent.js';
-import { shadowTarget } from './allocation.js';
+import { shadowTarget, targetPolicyReason } from './allocation.js';
 import { validateCitations } from './citations.js';
 import type { SignalCard } from './collector.js';
 import { buildEvidence } from './gate.js';
@@ -407,4 +407,48 @@ it('computes shadow targets without issuing a liquidation when no entry qualifie
   const entry = buildEvidence({ spec, ...sample(0, -51) });
   expect(shadowTarget(entry, { TEST: 2500 })).toEqual({ TEST: 5000 });
   expect(shadowTarget(entry, { TEST: 5000 })).toBeUndefined();
+});
+
+it('requires an OVERWEIGHT increase and keeps neutral targets', () => {
+  const basket = ['A', 'B'];
+  const prior = { A: 1000, B: 1500 };
+  const proposal = new Map([
+    ['A', 2000],
+    ['B', 1500],
+  ]);
+  const stance = { A: 'OVERWEIGHT', B: 'NEUTRAL' } as const;
+  expect(
+    targetPolicyReason(basket, { A: 'NEUTRAL', B: 'NEUTRAL' }, prior, proposal),
+  ).toBe('no_eligible_entry');
+  expect(targetPolicyReason(basket, stance, undefined, proposal)).toBe(
+    'target_baseline_unavailable',
+  );
+  expect(targetPolicyReason(basket, stance, prior, proposal)).toBeUndefined();
+  proposal.set('B', 1600);
+  expect(targetPolicyReason(basket, stance, prior, proposal)).toBe(
+    'target_policy_rejected',
+  );
+});
+
+it.each([
+  [-3599999, true],
+  [-3600000, false],
+  [-5940000, false],
+])('checks the NAV freshness boundary at offset %i', (offset, eligible) => {
+  const evidence = buildEvidence({
+    spec,
+    observedAt,
+    isMarketOpen: true,
+    cards: cards.map((card) =>
+      card.metric === 'nav_price'
+        ? {
+            ...card,
+            observedAt: new Date(Date.parse(observedAt) + offset).toISOString(),
+          }
+        : card,
+    ),
+  });
+  expect(evidence.canUpdate).toBe(eligible);
+  expect(evidence.validUntil !== null).toBe(eligible);
+  expect(evidence.assessments[0]?.comparison).toBe('point_in_time');
 });

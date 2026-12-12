@@ -7,7 +7,7 @@
   },
   "maxAssetWeightBps": 5000,
   "minCashReserveBps": 1000,
-  "staleNavMinutes": 1440,
+  "staleNavMinutes": 60,
   "staleSpotMinutes": 3,
   "targetTtlMinutes": 90,
   "allowOffHoursRebalance": false,

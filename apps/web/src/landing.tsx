@@ -149,7 +149,7 @@ function TreasurySnapshot({
         {treasury ? (
           <>
             <div className="panel-foot">
-              <span>Demo-sized treasury</span>
+              <span>Demo-sized testnet treasury</span>
               <HashLink value={treasury.address} chain={84532} type="address" />
             </div>
             <dl className="landing-treasury-metrics">
@@ -170,7 +170,10 @@ function TreasurySnapshot({
               />
             </dl>
             {!treasury.historyComplete && (
-              <p className="panel-foot">{accountingHistoryDetail(treasury)}</p>
+              <p className="panel-foot">
+                Accounting history incomplete ·{' '}
+                {accountingHistoryDetail(treasury)}
+              </p>
             )}
             <DataTable
               label="Current treasury holdings"

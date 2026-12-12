@@ -102,6 +102,7 @@ export async function investigate(
   requiredTool?: string,
   onMetrics?: (metrics: InvestigationMetrics) => void,
   onModelText?: (text: string) => void,
+  priorTargets?: Readonly<Record<string, number>>,
 ) {
   validateCitations(evidence.cards);
   const toolTrace: ToolTrace[] = [];
@@ -114,7 +115,16 @@ export async function investigate(
     ),
   );
   const { cards: _cards, ...context } = evidence;
-  const prompt = JSON.stringify(context);
+  const prompt = JSON.stringify(
+    priorTargets
+      ? {
+          ...context,
+          priorTargets,
+          allocationPolicy:
+            'Keep NEUTRAL targets unchanged. An update must increase at least one OVERWEIGHT target.',
+        }
+      : context,
+  );
   const output = Output.object({ schema: decisionSchema });
   const onStepFinish: ToolLoopAgentOnStepFinishCallback<ToolSet> = (step) => {
     modelTurns++;
