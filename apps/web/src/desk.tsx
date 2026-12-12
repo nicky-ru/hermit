@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AllocationChart, allocationRows, GradeChart } from './desk-charts.js';
 import {
   ActionPill,
   auditJson,
@@ -15,6 +16,7 @@ import { lastExecutedCommitment } from './executed-commitment.js';
 import { bps, dollars, percent, safeUrl, shortHex, time } from './format.js';
 import { useTreasuryOutcome } from './live.js';
 import type { Proof, TreasuryOutcome } from './model.js';
+import { PriceHistory } from './price-history.js';
 import { TreasuryResult } from './treasury-evidence.js';
 import { Button, DataTable, KpiCell, Panel, StatusPill } from './ui/index.js';
 
@@ -37,6 +39,7 @@ export function Desk({
 }) {
   const treasury = proof.treasury;
   const status = treasury?.canRebalance;
+  const allocations = allocationRows(treasury);
   const latest = proof.strip[0];
   const latestCall = proof.calls[0];
   const sweep = proof.transactionHistory.find(
@@ -185,6 +188,7 @@ export function Desk({
                 <span className="mono">Block {latest.mainnetBlockNumber}</span>
               )}
             </div>
+            <PriceHistory basket={proof.strategy.basket} />
           </Panel>
           <RecentTransactions proof={proof} />
         </div>
@@ -193,53 +197,42 @@ export function Desk({
             title="Treasury allocations"
             detail={<StatusPill tone="rail-blue">Base Sepolia</StatusPill>}
           >
-            <DataTable
-              label="Target and live holdings"
-              columns={[
-                { label: 'Asset' },
-                { label: 'Target', numeric: true },
-                { label: 'Live', numeric: true },
-                { label: 'Value', numeric: true },
-              ]}
-              rows={
-                treasury
-                  ? [
-                      ...treasury.positions.map((position) => ({
-                        key: position.address,
-                        cells: [
-                          <a
-                            key="asset"
-                            href={`https://sepolia.basescan.org/address/${position.address}`}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {position.ticker ?? 'Token'} ↗
-                          </a>,
-                          weight(position.targetWeightBps),
-                          liveWeight(
-                            position.valueUsdc,
-                            treasury.onchainNavUsdc,
-                          ),
-                          dollars(position.valueUsdc),
-                        ],
-                      })),
-                      {
-                        key: 'cash',
-                        cells: [
-                          'USDC',
-                          cashTarget(treasury.positions),
-                          liveWeight(
-                            treasury.usdcBalance,
-                            treasury.onchainNavUsdc,
-                          ),
-                          dollars(treasury.usdcBalance),
-                        ],
-                      },
-                    ]
-                  : []
-              }
-              empty="No holdings observed."
-            />
+            <AllocationChart rows={allocations} />
+            <details className="chart-data">
+              <summary>View data table</summary>
+              <DataTable
+                label="Target and live holdings"
+                columns={[
+                  { label: 'Asset' },
+                  { label: 'Target', numeric: true },
+                  { label: 'Live', numeric: true },
+                  { label: 'Value', numeric: true },
+                ]}
+                rows={allocations.map(
+                  ({ asset, address, target, live, value }) => ({
+                    key: address ?? asset,
+                    cells: [
+                      address ? (
+                        <a
+                          key="asset"
+                          href={`https://sepolia.basescan.org/address/${address}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {asset} ↗
+                        </a>
+                      ) : (
+                        asset
+                      ),
+                      target == null ? null : percent(target),
+                      live == null ? null : percent(live),
+                      dollars(value),
+                    ],
+                  }),
+                )}
+                empty="No holdings observed."
+              />
+            </details>
             <div className="panel-foot">
               <span>
                 {status && reasons[status.reason] && (
@@ -370,23 +363,6 @@ function RecentTransactions({ proof }: { proof: Proof }) {
   );
 }
 
-function liveWeight(value: string, total: string) {
-  return Number(total) > 0 ? percent(Number(value) / Number(total)) : null;
-}
-
-function cashTarget(positions: NonNullable<Proof['treasury']>['positions']) {
-  return positions.length &&
-    positions.every((position) => position.targetWeightBps !== undefined)
-    ? weight(
-        10_000 -
-          positions.reduce(
-            (sum, position) => sum + (position.targetWeightBps ?? 0),
-            0,
-          ),
-      )
-    : null;
-}
-
 function latestTransaction(proof: Proof, kind: string) {
   const tx = proof.transactionHistory.find((entry) => entry.kind === kind);
   return tx ? <TxLink tx={tx} /> : 'No event observed';
@@ -491,8 +467,13 @@ function TrackRecord({
     committed.find(({ thesisHash }) => thesisHash === selected)?.thesisHash ??
     executed?.thesisHash ??
     committed[0]?.thesisHash;
+  const selectedCall = committed.find((call) => call.thesisHash === thesis);
   const liveOutcome = useTreasuryOutcome(fixtureOutcome ? undefined : thesis);
-  const outcome = fixtureOutcome ?? liveOutcome;
+  const outcome = fixtureOutcome
+    ? fixtureOutcome.thesisHash === thesis
+      ? fixtureOutcome
+      : null
+    : liveOutcome;
   return (
     <>
       <p className="panel-foot">
@@ -531,7 +512,7 @@ function TrackRecord({
         <>
           <div className="panel-foot">
             <label>
-              Treasury performance{' '}
+              Committed call{' '}
               <select
                 value={thesis}
                 onChange={(event) => setSelected(event.target.value)}
@@ -555,38 +536,47 @@ function TrackRecord({
           <TreasuryResult publicDesk outcome={outcome} thesisHash={thesis} />
         </>
       )}
-      <DataTable
-        label="Proposed-allocation grades"
-        columns={[
-          { label: 'Ticker' },
-          { label: 'Horizon', numeric: true },
-          { label: 'Return', numeric: true },
-          { label: 'Weighted', numeric: true },
-          { label: 'Convergence', numeric: true },
-          { label: 'Mark' },
-        ]}
-        rows={grades.map((grade, index) => ({
-          key: `${grade.ticker}-${grade.horizonHours}-${grade.markedAt}-${index}`,
-          cells: [
-            grade.ticker,
-            `${grade.horizonHours}h`,
-            bps(grade.returnBps),
-            grade.weightedReturnBps === undefined
-              ? null
-              : bps(grade.weightedReturnBps),
-            bps(grade.convergenceBps),
-            <a
-              key="mark"
-              href={safeUrl(grade.sourceUrl)}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <ObservedAt at={grade.markedAt} /> ↗
-            </a>,
-          ],
-        }))}
-        empty="No 1h, 4h, or 24h outcomes have matured."
-      />
+      <section
+        aria-label="Proposed-allocation grades"
+        className="grade-chart-section"
+      >
+        <GradeChart grades={grades} callId={selectedCall?.id} />
+        <details className="chart-data">
+          <summary>View data table</summary>
+          <DataTable
+            label="Proposed-allocation grades"
+            columns={[
+              { label: 'Ticker' },
+              { label: 'Horizon', numeric: true },
+              { label: 'Return', numeric: true },
+              { label: 'Weighted', numeric: true },
+              { label: 'Convergence', numeric: true },
+              { label: 'Mark' },
+            ]}
+            rows={grades.map((grade, index) => ({
+              key: `${grade.ticker}-${grade.horizonHours}-${grade.markedAt}-${index}`,
+              cells: [
+                grade.ticker,
+                `${grade.horizonHours}h`,
+                bps(grade.returnBps),
+                grade.weightedReturnBps === undefined
+                  ? null
+                  : bps(grade.weightedReturnBps),
+                bps(grade.convergenceBps),
+                <a
+                  key="mark"
+                  href={safeUrl(grade.sourceUrl)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ObservedAt at={grade.markedAt} /> ↗
+                </a>,
+              ],
+            }))}
+            empty="No 1h, 4h, or 24h outcomes have matured."
+          />
+        </details>
+      </section>
     </>
   );
 }

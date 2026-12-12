@@ -658,3 +658,145 @@ select {
   display: grid;
   gap: 12px;
 }
+
+.desk-chart {
+  min-width: 0;
+  padding: 12px 12px 0;
+}
+
+.desk-chart .recharts-wrapper {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-key,
+.chart-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.chart-heading {
+  justify-content: space-between;
+}
+
+.chart-heading h3 {
+  margin: 0;
+}
+
+.chart-heading button[aria-pressed="true"] {
+  border-color: var(--border-hairline);
+  background: var(--bg-strip);
+}
+
+.chart-key span {
+  width: 15px;
+  height: 8px;
+  border-radius: 3px;
+}
+
+.chart-target {
+  border: 1px solid var(--ink-muted);
+}
+
+.chart-live {
+  background: var(--ink-primary);
+  margin-inline-start: 8px;
+}
+
+.chart-data summary {
+  padding: 10px 16px;
+  cursor: pointer;
+}
+
+.grade-chart-section {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.chart-horizons {
+  display: flex;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.price-history {
+  border-top: 1px solid var(--border-hairline);
+  padding-bottom: 12px;
+}
+
+.price-history .chart-heading select {
+  width: auto;
+  max-width: 100%;
+  padding: 4px 8px;
+  color: var(--ink-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+}
+
+.price-history-meta,
+.price-history-sources {
+  color: var(--ink-muted);
+  font-size: 0.875rem;
+}
+
+.price-history-meta {
+  margin: 0 0 8px;
+}
+
+.price-history-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.price-history-plot {
+  min-height: 224px;
+}
+
+.price-history .price-nav-key,
+.price-history .price-spot-key {
+  height: 0;
+  border-radius: 0;
+  border-top: 2px solid var(--ink-primary);
+}
+
+.price-history .price-nav-key {
+  border-top: 2px dashed var(--ink-muted);
+}
+
+.price-history .price-unit {
+  width: auto;
+  height: auto;
+  color: var(--ink-muted);
+}
+
+.price-history-tooltip {
+  max-width: min(260px, 64vw);
+  white-space: normal;
+  color: var(--ink-primary);
+  background: var(--bg-panel);
+  padding: 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .price-history-fade {
+    animation: price-history-appear 180ms ease-out;
+  }
+}
+
+@keyframes price-history-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
