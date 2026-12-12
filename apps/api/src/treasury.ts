@@ -1004,6 +1004,13 @@ export function createTreasury(input: {
             : formatUnits(accounting.realized, 6),
         accountingBlockNumber: accounting?.blockNumber.toString() ?? null,
         historyComplete,
+        accountingHistory: historyComplete
+          ? 'current'
+          : input.proofStartBlock === undefined
+            ? 'start_block_missing'
+            : indexedBlock === undefined
+              ? 'index_missing'
+              : 'index_lagging',
         canRebalance: {
           ready: rebalance[0],
           reason: rebalance[1],

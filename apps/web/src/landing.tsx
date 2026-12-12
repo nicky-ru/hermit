@@ -3,7 +3,7 @@ import crabAnimation from './assets/hermit-crab.gif';
 import tidepoolImage from './assets/hermit-tidepool.jpg';
 import { HashLink, SourceValue, TxLink } from './evidence.js';
 import { mockProof } from './fixtures/mock-proof.js';
-import { bps, dollars, explorer } from './format.js';
+import { accountingHistoryDetail, bps, dollars, explorer } from './format.js';
 import type { Citation, Proof } from './model.js';
 import { Button, DataTable, KpiCell, Panel, StatusPill } from './ui/index.js';
 
@@ -170,9 +170,7 @@ function TreasurySnapshot({
               />
             </dl>
             {!treasury.historyComplete && (
-              <p className="panel-foot">
-                PnL requires complete indexed accounting history.
-              </p>
+              <p className="panel-foot">{accountingHistoryDetail(treasury)}</p>
             )}
             <DataTable
               label="Current treasury holdings"
@@ -210,12 +208,26 @@ function TreasurySnapshot({
               </span>
             </div>
           </>
+        ) : loading ? (
+          <dl className="landing-treasury-metrics">
+            <KpiCell
+              label="On-chain NAV"
+              value="Loading…"
+              detail="Venue valuation"
+            />
+            <KpiCell
+              label="Realized P&L"
+              value="Loading…"
+              detail="Indexed cost basis"
+            />
+            <KpiCell
+              label="Marked P&L"
+              value="Loading…"
+              detail="Base Mainnet marks"
+            />
+          </dl>
         ) : (
-          <p className="panel-body muted">
-            {loading
-              ? 'Loading treasury from Base Sepolia…'
-              : 'Treasury data is unavailable.'}
-          </p>
+          <p className="panel-body muted">Treasury data is unavailable.</p>
         )}
       </Panel>
     </div>

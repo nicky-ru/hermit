@@ -70,8 +70,6 @@
 .landing-art .landing-art-motion {
   position: absolute;
   inset: 0;
-  object-fit: contain;
-  background: var(--ink-primary);
 }
 .landing-art .button {
   position: absolute;

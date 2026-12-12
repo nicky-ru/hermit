@@ -1,4 +1,4 @@
-import type { Hex } from './model.js';
+import type { Hex, Proof } from './model.js';
 
 const explorers: Readonly<Record<number, string>> = {
   84532: 'https://sepolia.basescan.org',
@@ -30,6 +30,20 @@ export function safeUrl(url: string) {
 }
 
 export const unavailable = 'Unavailable';
+export function accountingHistoryDetail(
+  treasury: NonNullable<Proof['treasury']>,
+) {
+  switch (treasury.accountingHistory) {
+    case 'start_block_missing':
+      return 'Treasury accounting start block is unset.';
+    case 'index_missing':
+      return 'Treasury accounting history has not been indexed.';
+    case 'index_lagging':
+      return 'Treasury accounting index is out of sync with Base Sepolia.';
+    default:
+      return 'Complete indexed accounting history is required.';
+  }
+}
 const usd = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
