@@ -144,7 +144,7 @@ it('serves a point-in-time paid HOLD without exposing holdings as targets', asyn
     expect(result.body).toMatchObject({
       action: 'HOLD',
       allocationChange: 'none',
-      actionReason: { code: 'no_change_proposed' },
+      actionReason: { code: 'no_eligible_entry' },
       treasuryAtDecision: {
         chainId: 84532,
         status: 'available',

@@ -94,15 +94,16 @@ function LivePlayground({
 function FixtureApp() {
   const playground = location.pathname === '/playground';
   const fixtureState = new URLSearchParams(location.search).get('state');
+  const update = fixtureState === 'update' || fixtureState === 'awaiting';
   const [order, setOrder] = useState<Order>({
     tier: 'brief',
-    chain: fixtureState === 'update' ? 'base-sepolia' : 'unichain-sepolia',
+    chain: update ? 'base-sepolia' : 'unichain-sepolia',
   });
   const [checkout, setCheckout] = useState<CheckoutState>(
-    fixtureState === 'paid' || fixtureState === 'update'
+    fixtureState === 'paid' || update
       ? {
           status: 'paid',
-          purchase: fixtureState === 'update' ? mockUpdate : mockPurchase,
+          purchase: update ? mockUpdate : mockPurchase,
         }
       : { status: 'idle' },
   );

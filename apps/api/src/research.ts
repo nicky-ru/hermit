@@ -7,6 +7,7 @@ import {
   type MarketMark,
   type StrategySpec,
   shadowTarget,
+  targetPolicyReason,
   toolScoreboard,
 } from '@hermit/agent-core';
 import {
@@ -148,7 +149,7 @@ export function createResearch(input: {
       isRegularMarketHours(now) !== call.isMarketOpen
     )
       return false;
-    if (call.validUntil) return true;
+
     const cards = Object.entries(call.decision.citations)
       .filter(([id]) => /^e\d+$/.test(id))
       .map(([, card]) => card);
@@ -440,9 +441,14 @@ export function createResearch(input: {
           backendReads++;
         },
       });
+      const prior =
+        evidence.canUpdate &&
+        Object.values(evidence.stance).includes('OVERWEIGHT')
+          ? await treasury.currentTargets().catch(() => undefined)
+          : undefined;
       const modelStarted = performance.now();
       let metrics: InvestigationMetrics | undefined;
-      const decision = await investigate(
+      const proposed = await investigate(
         model,
         evidence,
         tools,
@@ -450,6 +456,8 @@ export function createResearch(input: {
         (result) => {
           metrics = result;
         },
+        undefined,
+        prior,
       ).finally(() =>
         input.timing?.({
           stage: 'brief_research',
@@ -462,6 +470,32 @@ export function createResearch(input: {
           toolCalls: metrics?.toolCalls,
         }),
       );
+      const policyReason = evidence.canUpdate
+        ? targetPolicyReason(
+            spec.basket,
+            evidence.stance,
+            prior,
+            new Map(
+              proposed.allocations.map(({ ticker, weightBps }) => [
+                ticker,
+                weightBps,
+              ]),
+            ),
+          )
+        : undefined;
+      const blocked =
+        policyReason &&
+        (proposed.action === 'UPDATE_WEIGHTS' ||
+          policyReason !== 'target_policy_rejected');
+      const decision = blocked
+        ? {
+            ...proposed,
+            action: 'HOLD' as const,
+            allocations: [],
+            allocationChange: 'none' as const,
+            decisionReason: 'proposal_rejected' as const,
+          }
+        : proposed;
       const newsFailed = decision.toolTrace.some(
         ({ toolId, failed, output }) =>
           toolId === 'searchCatalystNews' &&
@@ -508,7 +542,14 @@ export function createResearch(input: {
       const treasuryAtDecisionSnapshot = await treasuryRead;
       const { toolTrace, decisionReason, citations, ...publishedDecision } =
         decision;
+      const reason = blocked ? policyReason : decisionReason;
       const reasonMessages = {
+        no_eligible_entry:
+          'No ticker met the entry threshold. Existing holdings are unchanged by this brief.',
+        target_baseline_unavailable:
+          'Current treasury targets were unavailable.',
+        target_policy_rejected:
+          'The proposal changed a NEUTRAL target or did not increase an OVERWEIGHT target.',
         off_hours:
           'The strategy pauses allocation changes outside regular market hours.',
         evidence_blocked: 'The evidence gate blocked an allocation change.',
@@ -530,15 +571,21 @@ export function createResearch(input: {
           toolSummary: summarizeTools(toolTrace),
           headlines: paidHeadlines(toolTrace),
           actionReason: {
-            code: decisionReason,
-            message: reasonMessages[decisionReason],
+            code: reason,
+            message: reasonMessages[reason],
             blockers: evidence.blockers,
           },
           treasuryAtDecision: treasuryAtDecisionSnapshot,
           assessments,
           coverage,
           researchHistory,
-          marketContext,
+          ...(marketContext.some(({ equity, earnings, filings }) =>
+            [equity, earnings, filings].some(
+              ({ status }) => status !== 'not_configured',
+            ),
+          )
+            ? { marketContext }
+            : {}),
           issuerMechanics,
           validUntil: evidence.validUntil,
           observedAt: market.observedAt,
@@ -566,6 +613,18 @@ export function createResearch(input: {
           throw new Error(
             'Execution evidence expired or market regime changed',
           );
+        const stance = Object.fromEntries(
+          (call.decision.assessments ?? call.decision.allocations).map(
+            ({ ticker, stance }) => [ticker, stance],
+          ),
+        );
+        const reason = targetPolicyReason(
+          spec.basket,
+          stance,
+          await treasury.currentTargets().catch(() => undefined),
+          allocations,
+        );
+        if (reason) throw new Error(reason);
         return await treasury.commit(
           market,
           allocations,

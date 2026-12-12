@@ -46,6 +46,9 @@ export function Desk({
 }) {
   const treasury = proof.treasury;
   const status = treasury?.canRebalance;
+  const prior = proof.executions?.find(
+    (entry) => entry.rebalance && entry.thesisHash,
+  );
   const latest = proof.strip[0];
   const latestCall = proof.calls[0];
   const sweep = proof.transactionHistory.find(
@@ -66,6 +69,14 @@ export function Desk({
           </div>
         )}
       </div>
+      {prior?.thesisHash && prior.rebalance && (
+        <p className="panel-foot">
+          <a href={`/api/treasury/outcomes/${prior.thesisHash}`}>
+            Latest recorded treasury outcome ↗
+          </a>
+          <TxLink tx={prior.rebalance} />
+        </p>
+      )}
       {latest?.isMarketOpen === false && (
         <div className="notice notice-warn">
           <strong>Stale-NAV / Off-Hours</strong>
@@ -117,7 +128,7 @@ export function Desk({
             value={status ? `#${status.epoch}` : unavailable}
             detail={
               status
-                ? (reasons[status.reason] ?? `Reason ${status.reason}`)
+                ? (reasons[status.reason] ?? 'Rebalance status unavailable')
                 : 'Rebalance status unavailable'
             }
           />
@@ -254,7 +265,7 @@ export function Desk({
               <span>
                 {status && (
                   <StatusPill tone={status.ready ? 'pos' : 'warn'}>
-                    {reasons[status.reason] ?? `Reason ${status.reason}`}
+                    {reasons[status.reason] ?? 'Rebalance status unavailable'}
                   </StatusPill>
                 )}
               </span>

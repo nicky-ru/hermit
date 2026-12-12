@@ -199,6 +199,12 @@ export function Playground({
                 </dd>
               </div>
             </dl>
+            {order.chain === 'unichain-sepolia' && (
+              <p className="panel-foot">
+                The Unichain payee receives testnet USDC. Tidepool routes
+                proceeds to Hermit’s Base Sepolia treasury.
+              </p>
+            )}
             {checkout.status === 'paid' ? (
               <Button onClick={onReset}>Start a new purchase</Button>
             ) : (
@@ -258,6 +264,9 @@ export function Playground({
         <PurchaseResult
           purchase={result}
           outcome={outcome}
+          prior={proof?.executions?.find(
+            (entry) => entry.rebalance && entry.thesisHash,
+          )}
           feedback={feedback}
           canRate={Boolean(proof?.identity.onchain)}
           onFeedback={onFeedback}
@@ -279,12 +288,14 @@ function PurchaseResult({
   outcome,
   feedback,
   canRate,
+  prior,
   onFeedback,
 }: {
   purchase: Purchase;
   outcome?: TreasuryOutcome | null | undefined;
   feedback: FeedbackState;
   canRate: boolean;
+  prior?: NonNullable<Proof['executions']>[number] | undefined;
   onFeedback: (value: number) => void;
 }) {
   const [rating, setRating] = useState('100');
@@ -305,7 +316,7 @@ function PurchaseResult({
         }
         accent
       >
-        <PurchaseResearch purchase={result} outcome={outcome} />
+        <PurchaseResearch purchase={result} outcome={outcome} prior={prior} />
       </Panel>
       <div className="receipt-stack">
         <Panel
@@ -425,7 +436,7 @@ function CommitmentStatus({
     <StatusPill tone="warn">
       {expired || brief.commitment?.status === 'expired'
         ? 'Expired'
-        : 'Pending'}
+        : 'Awaiting commitment'}
     </StatusPill>
   );
 }
@@ -516,7 +527,7 @@ function SweepStep({
     : chain === 'base-sepolia'
       ? 'Direct rail'
       : settled
-        ? 'Pending sweep'
+        ? 'Awaiting sweep'
         : 'Awaiting settlement';
   const sweepTone = sweep
     ? 'rail-cyan'
@@ -688,14 +699,9 @@ function SupplementalEvidence({ rows }: { rows: readonly MarketContext[] }) {
                 : 'Outside regular session'}
               {!equity.fresh && ' · Stale'}
             </p>
-          ) : (
-            <p>
-              Underlying equity quote{' '}
-              {equity.status === 'not_configured'
-                ? 'not configured'
-                : 'unavailable'}
-            </p>
-          )}
+          ) : equity.status !== 'not_configured' ? (
+            <p>Underlying equity quote unavailable</p>
+          ) : null}
           {earnings.data?.map(({ date, status, sourceUrl }) => (
             <p key={date}>
               Earnings ·{' '}
@@ -704,13 +710,8 @@ function SupplementalEvidence({ rows }: { rows: readonly MarketContext[] }) {
               </a>
             </p>
           ))}
-          {earnings.status !== 'available' && (
-            <p>
-              Earnings source{' '}
-              {earnings.status === 'not_configured'
-                ? 'not configured'
-                : 'unavailable'}
-            </p>
+          {earnings.status === 'unavailable' && (
+            <p>Earnings source unavailable</p>
           )}
           {filings.data?.map(({ form, observedAt, sourceUrl }) => (
             <p key={sourceUrl}>
@@ -726,16 +727,50 @@ function SupplementalEvidence({ rows }: { rows: readonly MarketContext[] }) {
   );
 }
 
+function BriefCoverage({
+  coverage,
+  outcome,
+}: {
+  coverage: NonNullable<Brief['coverage']>;
+  outcome: TreasuryOutcome | null | undefined;
+}) {
+  return (
+    <div className="panel-foot">
+      <span>
+        {coverage.news === 'not_configured'
+          ? 'Coverage · Coinbase NAV and Aerodrome spot. News source not configured'
+          : coverage.news === 'unavailable'
+            ? 'News source unavailable'
+            : 'News source configured'}
+      </span>
+      <span>
+        {coverage.independentGradedSamples
+          ? `${coverage.independentGradedSamples} independent graded observations`
+          : coverage.gradedSamples === null
+            ? 'Graded history unavailable'
+            : coverage.gradedSamples === 0
+              ? outcome?.sampleCount
+                ? 'No prior research grades'
+                : 'No graded history yet'
+              : `${coverage.gradedSamples} graded samples`}
+      </span>
+    </div>
+  );
+}
+
 function PurchaseResearch({
   purchase,
   outcome,
+  prior,
 }: {
+  prior?: NonNullable<Proof['executions']>[number] | undefined;
   purchase: Purchase;
   outcome?: TreasuryOutcome | null | undefined;
 }) {
   const { result } = purchase;
   const brief = 'action' in result ? result : undefined;
   const proposed = brief?.action === 'UPDATE_WEIGHTS';
+  const priorFill = proposed ? undefined : prior;
   const rows = brief?.assessments ?? (proposed ? brief?.allocations : []);
   return (
     <>
@@ -782,27 +817,16 @@ function PurchaseResearch({
             thesisHash={brief.thesisHash}
             settledWithoutUpdate={!proposed}
           />
+          {priorFill?.thesisHash && priorFill.rebalance && (
+            <p className="panel-foot">
+              <a href={`/api/treasury/outcomes/${priorFill.thesisHash}`}>
+                Prior treasury fills ↗
+              </a>
+              <TxLink tx={priorFill.rebalance} />
+            </p>
+          )}
           {brief.coverage && (
-            <div className="panel-foot">
-              <span>
-                {brief.coverage.news === 'not_configured'
-                  ? 'News source not configured'
-                  : brief.coverage.news === 'unavailable'
-                    ? 'News source unavailable'
-                    : 'News source configured'}
-              </span>
-              <span>
-                {brief.coverage.independentGradedSamples
-                  ? `${brief.coverage.independentGradedSamples} independent graded observations`
-                  : brief.coverage.gradedSamples === null
-                    ? 'Graded history unavailable'
-                    : brief.coverage.gradedSamples === 0
-                      ? outcome?.sampleCount
-                        ? 'No prior research grades'
-                        : 'No graded history yet'
-                      : `${brief.coverage.gradedSamples} graded samples`}
-              </span>
-            </div>
+            <BriefCoverage coverage={brief.coverage} outcome={outcome} />
           )}
           {rows && rows.length > 0 && (
             <ul className="allocations">
@@ -818,7 +842,10 @@ function PurchaseResearch({
                       <strong>{item.ticker}</strong>
                       <StancePill stance={item.stance} />
                       {target && (
-                        <span className="mono">{weight(target.weightBps)}</span>
+                        <span className="mono">
+                          {weight(target.weightBps)}
+                          {item.stance === 'NEUTRAL' && ' · Existing target'}
+                        </span>
                       )}
                     </div>
                     <p className="mono">{item.rationale}</p>

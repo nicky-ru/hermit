@@ -61,7 +61,7 @@ function rationale(reason: Assessment['reason'], band: Band, value?: number) {
     case 'inside_band':
       return `${spread} bps is within the neutral band between −${band.entryBps} and +${band.exitBps} bps.`;
     case 'nav_unavailable':
-      return 'The NAV is stale, missing, or future-dated.';
+      return 'The NAV is too old for execution, missing, or future-dated.';
     case 'spot_unavailable':
       return 'The spot observation is stale, missing, or future-dated.';
     case 'spread_unavailable':

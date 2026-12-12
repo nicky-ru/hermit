@@ -16,7 +16,7 @@ const mockHex = (character: string, length = 64): Hex =>
 const symbols = ['NVDAc', 'AAPLc', 'METAc', 'GOOGLc'];
 const strip: Signal[] = symbols.map((ticker, index) => {
   const price = [120, 200, 540, 175][index] ?? 100;
-  const deviation = [38, 12, 27, -30][index] ?? 0;
+  const deviation = [38, -55, 27, -30][index] ?? 0;
   const cite = (
     metric: string,
     value: number,
@@ -50,7 +50,12 @@ const strip: Signal[] = symbols.map((ticker, index) => {
     spot,
     spread,
     multiplier,
-    stance: index === 0 || index === 2 ? 'AVOID' : 'NEUTRAL',
+    stance:
+      index === 0 || index === 2
+        ? 'AVOID'
+        : index === 1
+          ? 'OVERWEIGHT'
+          : 'NEUTRAL',
     blockers: ['PAUSE_OFF_HOURS'],
     citations: [nav, spot, spread, multiplier],
   };
@@ -148,7 +153,9 @@ const brief: Brief = {
     rationale:
       stance === 'AVOID'
         ? 'The premium meets the market-open avoid threshold of +25 bps.'
-        : 'The spread is within the market-open neutral band.',
+        : stance === 'OVERWEIGHT'
+          ? 'The discount meets the market-open entry threshold of −50 bps.'
+          : 'The spread is within the market-open neutral band.',
     evidenceIds: citations.map(({ id }) => id),
     comparison: 'point_in_time',
     navObservedAt: navAt,
@@ -213,7 +220,7 @@ export const mockProof: Proof = {
     allowOffHoursRebalance: false,
     ...{
       name: 'Hermit B20 dislocation',
-      staleNavMinutes: 1440,
+      staleNavMinutes: 60,
       targetTtlMinutes: 90,
     },
   },
@@ -271,6 +278,17 @@ export const mockProof: Proof = {
       network: 'eip155:1301',
       hash: mockPurchase.proofOfPayment.txHash,
       kind: 'payment',
+    },
+  ],
+  executions: [
+    {
+      paymentTx: mockHex('8'),
+      thesisHash: mockFilledOutcome.thesisHash,
+      rebalance: {
+        network: 'eip155:84532',
+        hash: mockHex('2'),
+        kind: 'rebalance',
+      },
     },
   ],
   identity: { registrations: [], onchain: null },
