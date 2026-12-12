@@ -6,63 +6,83 @@
 
 ## End-to-End Architecture
 
-```text
-[Base Mainnet — Read-Only Live Data (Free, No API Key)]
-  - Coinbase Tokenized Stocks API (NAV, B20 multiplier, corp actions, staleness)
-  - Aerodrome DEX State (live spot price, liquidity depth, spread)
-        |
-        v
-[Modular Hermit Brain — @hermit/agent-core + @hermit/base-stocks]
-  1. Pluggable Signal Collectors (NAV, Aerodrome, Dislocation)
-  2. Deterministic Gate & Citation Enforcer (every number has a sourceUrl)
-  3. Bounded ToolLoopAgent (AI SDK v6, stopWhen: stepCountIs(6), Output.object)
-  4. Stage 4 Outcome Grader & Tool Attribution Scoreboard (node:sqlite)
-        |                                          |
-        | (commitWeights + thesisHash              | (Dual-Tier x402 API:
-        |  + Base Builder Code ERC-8021)           |  $0.05 Signal / $0.25 Brief)
-        v                                          v
-[Base Sepolia Core — Trigger/Rail Agnostic]   [Swappable Inbound Cash Rails]
-  HermitTreasury (hard risk constitution,      - Unichain x402 -> Unmodified Tidepool
-  commitWeights, canRebalance, rebalance)        (SweepAutomator -> HermitTreasury)
-        |                                      - Base x402 -> Direct to HermitTreasury
-        | <-- [Swappable Automation Triggers]
-        |     - Flagship: ReactiveTriggerAdapter + Lasna InvestAutomator
-        |       (watches USDC.Transfer + WeightsCommitted; Zero Worker/Cron)
-        |     - Forker options: Chainlink Automation / Gelato / Off-chain worker
-        v
-  IStockExecutionAdapter
-  - Flagship Testnet: MirroredB20Venue (NVDAc, AAPLc, METAc, GOOGLc)
-  - Mainnet Swap: 1-adapter swap to Aerodrome B20 pools
-        |
-        v
-[Public Proof & Base Identity Surface]
-  - H1: Shell & Coral Desk UI + Judge "Buy & Watch" Playground (Demo Buyer EOA)
-  - Live Base Sepolia ERC-8004 Identity (8004scan.io) + Paid Reputation Hook
+```mermaid
+flowchart TD
+    accTitle: Hermit end-to-end architecture
+    accDescr: Base Mainnet research feeds paid intelligence and treasury decisions. Testnet payment rails fund the treasury, Reactive triggers rebalancing, and the public desk shows indexed evidence.
+
+    subgraph sources["Base Mainnet data · read-only"]
+        stocks["Coinbase Tokenized Stocks API<br/>NAV, B20 multiplier, corporate actions"]
+        aerodrome["Aerodrome pools<br/>Spot prices, liquidity and spreads"]
+    end
+
+    subgraph research["Research · agent-core and base-stocks"]
+        collectors["NAV, Aerodrome and dislocation collectors"]
+        gate["Deterministic gate and citation validation"]
+        agent["Bounded ToolLoopAgent<br/>Structured decision or fallback"]
+        collectors --> gate --> agent
+    end
+
+    stocks --> collectors
+    aerodrome --> collectors
+    agent --> checkout["Dual-tier x402 API<br/>$0.05 signal / $0.25 basket brief"]
+    agent -->|"Eligible UPDATE_WEIGHTS thesis"| commit["Commit weights and thesis hash<br/>ERC-8021 builder attribution"]
+
+    subgraph settlement["Testnet payment rails"]
+        direct["Base Sepolia direct settlement"]
+        unichain["Unichain Sepolia vault"]
+        sweep["External Tidepool sweep"]
+        unichain --> sweep
+    end
+
+    checkout --> direct
+    checkout --> unichain
+    direct -->|"USDC transfer"| treasury
+    sweep -->|"USDC payout"| treasury
+    commit --> treasury
+
+    subgraph execution["Base Sepolia execution"]
+        treasury["HermitTreasury<br/>On-chain risk checks and rebalance"]
+        trigger["ReactiveTriggerAdapter"]
+        venue["MirroredB20Venue<br/>via IStockExecutionAdapter"]
+        trigger -->|"Request rebalance"| treasury
+        treasury -->|"Execute trades"| venue
+    end
+
+    treasury -->|"WeightsCommitted and treasury funding events"| automator["InvestAutomator · Reactive Lasna"]
+    automator -->|"Callback"| trigger
+    agent --> evidence["Private ledger and outcome grading<br/>SQLite locally / Postgres on Vercel"]
+    checkout -->|"Payment receipts"| evidence
+    treasury -->|"Indexed events and fills"| evidence
+    evidence --> desk["Public proof API, Shell & Coral Desk<br/>and Buy & Watch playground"]
+    checkout -->|"Eligible paid feedback"| registry["ERC-8004 identity and reputation<br/>Base Sepolia"]
 ```
+
+Base Mainnet supplies research data. Testnet settlement and execution use Base Sepolia,
+Unichain Sepolia, and Reactive Lasna. The Base Sepolia demo venue holds mirrored
+`NVDAc`, `AAPLc`, `METAc`, and `GOOGLc` tokens.
+
+The [fork guide](docs/FORK_GUIDE.md) covers replacing the execution venue,
+Reactive trigger, payment rail, strategy, or model provider. The
+[deployment guide](docs/DEPLOYMENT.md#checkout-triggered-tidepool-recovery)
+explains how the private worker recovers a Unichain sweep and verifies its
+payout, commitment, callback, and rebalance.
 
 ---
 
 ## Monorepo Map
 
-```text
-hermit/
-├── packages/
-│   ├── agent-core/          # @hermit/agent-core — 100% chain-agnostic brain, gate, citations, grader
-│   ├── base-stocks/         # @hermit/base-stocks — Coinbase B20 API, Aerodrome reader, collectors, Tidepool client, ERC-8004/8021
-│   ├── contracts/           # @hermit/contracts — Hardhat 3 + Ignition + Solidity 0.8.29 + Foundry-style *.t.sol + Solhint
-│   └── coingecko-solana/    # @hermit/coingecko-solana — Empty stub validating agent-core chain independence
-├── apps/
-│   ├── api/                 # @hermit/api — Express 5, embedded @x402/evm facilitator, node:sqlite, playground & proof routes
-│   └── web/                 # @hermit/web — React 19, Vite 8, viem, H1: Shell & Coral Desk UI (5 primitives)
-├── docs/
-│   ├── QUALITY.md           # Clean engineering quality gates & Hackathon Mode rules
-│   ├── DESIGN.md            # Locked H1: Shell & Coral Desk anti-slop UI contract
-│   └── FORK_GUIDE.md        # Swapping execution venue, triggers, Tidepool config, StrategySpec & LLM provider
-├── AGENTS.md                # Builder-agent operating rules
-├── biome.json               # Biome-only lint/format config (no ESLint, no Prettier)
-├── LICENSE                  # MIT License
-└── .env.example             # Fail-closed environment template (no secrets committed)
-```
+| Workspace | Responsibility |
+| --- | --- |
+| [`@hermit/agent-core`](packages/agent-core) | Chain-agnostic research harness, gate, citations, and outcome grader |
+| [`@hermit/base-stocks`](packages/base-stocks) | Coinbase B20 client, Aerodrome reader, collectors, Tidepool client, and ERC-8004/8021 helpers |
+| [`@hermit/contracts`](packages/contracts) | Solidity treasury, execution venue, Reactive adapters, and Hardhat Ignition deployments |
+| [`@hermit/coingecko-solana`](packages/coingecko-solana) | Boundary stub for the chain-agnostic agent core |
+| [`@hermit/api`](apps/api) | Express API, x402 facilitator, ledger, worker, and public proof routes |
+| [`@hermit/web`](apps/web) | React public desk and Buy & Watch playground |
+
+See [Documentation](#documentation) for the engineering, design, and deployment
+guides. Start local configuration with [`.env.example`](.env.example).
 
 ---
 
@@ -77,7 +97,7 @@ To maintain full provenance transparency:
 ### Newly Built Hermit Components
 - **Smart Contracts (`@hermit/contracts`):** Dependency-inverted `HermitTreasury.sol` (zero Reactive/Tidepool inheritance, hard on-chain risk constitution, two-way rebalancing, multiplier-aware valuation), `MirroredB20Token.sol`, `MirroredB20Venue.sol`, `ReactiveTriggerAdapter.sol`, `InvestAutomator.sol`, Hardhat Ignition modules, and Foundry-style Solidity unit/fuzz tests + Node/viem integration tests.
 - **Modular Agent Brain (`@hermit/agent-core` + `@hermit/base-stocks`):** Chain-agnostic 4-stage harness (`StrategySpec`, `SignalCollector`, citation validator, deterministic gate, AI SDK v6 `ToolLoopAgent` + `AI_NoOutputGeneratedError` fallback, Stage 4 `OutcomeGrader`), Coinbase Tokenized Stocks API client, Base Mainnet Aerodrome reader, 4 investigation tools, ERC-8004 + ERC-8021 helpers.
-- **API & Facilitator (`@hermit/api`):** Express 5 server, dual-chain `@x402/evm` (`ExactEvmScheme`) facilitator, `node:sqlite` store, 1-click Demo Buyer EOA playground, and ERC-8004 proof-of-payment feedback endpoint.
+- **API & Facilitator (`@hermit/api`):** Express 5 server, dual-chain `@x402/evm` (`ExactEvmScheme`) facilitator, SQLite or Postgres ledger, 1-click Demo Buyer EOA playground, and ERC-8004 proof-of-payment feedback endpoint.
 - **Editorial Research Desk UI (`@hermit/web`):** **H1: Shell & Coral Desk** paired with Tidepool Style A (Nordic Fjord), 5-primitive UI kit, live dislocation table, `ToolLoopAgent` trace panel, and Judge "Buy & Watch" Playground.
 
 ---
@@ -125,6 +145,7 @@ pnpm --filter @hermit/contracts exec tsx scripts/onboard-tidepool.ts --dry-run
 - [docs/QUALITY.md](docs/QUALITY.md) — Engineering quality gates, CI layout, and Hackathon Mode
 - [docs/DESIGN.md](docs/DESIGN.md) — **H1: Shell & Coral Desk** UI contract
 - [docs/FORK_GUIDE.md](docs/FORK_GUIDE.md) — Guide to swapping venues, triggers, Tidepool config, `StrategySpec`, and LLMs
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Vercel and Neon setup, checkout recovery, and migration
 - [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — Observed gaps in Tidepool settlement and live proof
 
 ---
