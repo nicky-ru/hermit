@@ -2,8 +2,9 @@ import { useState } from 'react';
 import crabAnimation from './assets/hermit-crab.gif';
 import tidepoolImage from './assets/hermit-tidepool.jpg';
 import { HashLink, SourceValue, TxLink } from './evidence.js';
+import { lastExecutedCommitment } from './executed-commitment.js';
 import { mockProof } from './fixtures/mock-proof.js';
-import { accountingHistoryDetail, bps, dollars, explorer } from './format.js';
+import { bps, dollars, explorer } from './format.js';
 import type { Citation, Proof } from './model.js';
 import { Button, DataTable, KpiCell, Panel, StatusPill } from './ui/index.js';
 
@@ -136,9 +137,7 @@ function TreasurySnapshot({
   loading: boolean;
 }) {
   const treasury = proof?.treasury;
-  const lastRebalance = proof?.transactionHistory.find(
-    (tx) => tx.kind === 'rebalance' && tx.network === 'eip155:84532',
-  );
+  const executed = lastExecutedCommitment(proof);
   return (
     <div id="treasury" aria-busy={loading}>
       <Panel
@@ -146,6 +145,20 @@ function TreasurySnapshot({
         title="Hermit’s treasury"
         detail={<StatusPill tone="rail-blue">Base Sepolia</StatusPill>}
       >
+        {executed && (
+          <div className="panel-foot">
+            <strong>Last executed commitment</strong>
+            <span>
+              Commitment <TxLink tx={executed.commitment} />
+            </span>
+            <span>
+              Swap <TxLink tx={executed.swap} />
+            </span>
+            <a href={`/api/treasury/outcomes/${executed.thesisHash}`}>
+              Thesis outcome ↗
+            </a>
+          </div>
+        )}
         {treasury ? (
           <>
             <div className="panel-foot">
@@ -158,23 +171,21 @@ function TreasurySnapshot({
                 value={dollars(treasury.onchainNavUsdc)}
                 detail="Venue valuation"
               />
-              <KpiCell
-                label="Realized P&L"
-                value={dollars(treasury.realizedPnlUsdc)}
-                detail="Indexed cost basis"
-              />
-              <KpiCell
-                label="Marked P&L"
-                value={dollars(treasury.markedPnlUsdc)}
-                detail="Base Mainnet marks"
-              />
+              {treasury.realizedPnlUsdc != null && (
+                <KpiCell
+                  label="Realized P&L"
+                  value={dollars(treasury.realizedPnlUsdc)}
+                  detail="Indexed cost basis"
+                />
+              )}
+              {treasury.markedPnlUsdc != null && (
+                <KpiCell
+                  label="Marked P&L"
+                  value={dollars(treasury.markedPnlUsdc)}
+                  detail="Base Mainnet marks"
+                />
+              )}
             </dl>
-            {!treasury.historyComplete && (
-              <p className="panel-foot">
-                Accounting history incomplete ·{' '}
-                {accountingHistoryDetail(treasury)}
-              </p>
-            )}
             <DataTable
               label="Current treasury holdings"
               columns={[{ label: 'Asset' }, { label: 'Value', numeric: true }]}
@@ -201,14 +212,6 @@ function TreasurySnapshot({
             />
             <div className="panel-foot">
               <span className="mono">Block {treasury.blockNumber}</span>
-              <span>
-                Last rebalance ·{' '}
-                {lastRebalance ? (
-                  <TxLink tx={lastRebalance} />
-                ) : (
-                  'None observed'
-                )}
-              </span>
             </div>
           </>
         ) : loading ? (
@@ -229,9 +232,7 @@ function TreasurySnapshot({
               detail="Base Mainnet marks"
             />
           </dl>
-        ) : (
-          <p className="panel-body muted">Treasury data is unavailable.</p>
-        )}
+        ) : null}
       </Panel>
     </div>
   );

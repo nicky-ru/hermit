@@ -12,16 +12,8 @@ import {
   TxLink,
   weight,
 } from './evidence.js';
-import {
-  accountingHistoryDetail,
-  bps,
-  dollars,
-  percent,
-  safeUrl,
-  shortHex,
-  time,
-  unavailable,
-} from './format.js';
+import { lastExecutedCommitment } from './executed-commitment.js';
+import { bps, dollars, percent, safeUrl, shortHex, time } from './format.js';
 import { useTreasuryOutcome } from './live.js';
 import type { Proof, TreasuryOutcome } from './model.js';
 import { PriceHistory } from './price-history.js';
@@ -33,7 +25,6 @@ const reasons: Readonly<Record<number, string>> = {
   2: 'Ready · allocation drift',
   10: 'Treasury paused',
   11: 'No active target',
-  12: 'Target expired',
   13: 'Cooldown',
   14: 'Market closed',
   15: 'Below threshold',
@@ -48,9 +39,6 @@ export function Desk({
 }) {
   const treasury = proof.treasury;
   const status = treasury?.canRebalance;
-  const prior = proof.executions?.find(
-    (entry) => entry.rebalance && entry.thesisHash,
-  );
   const allocations = allocationRows(treasury);
   const latest = proof.strip[0];
   const latestCall = proof.calls[0];
@@ -72,14 +60,6 @@ export function Desk({
           </div>
         )}
       </div>
-      {prior?.thesisHash && prior.rebalance && (
-        <p className="panel-foot">
-          <a href={`/api/treasury/outcomes/${prior.thesisHash}`}>
-            Latest recorded treasury outcome ↗
-          </a>
-          <TxLink tx={prior.rebalance} />
-        </p>
-      )}
       {latest?.isMarketOpen === false && (
         <div className="notice notice-warn">
           <strong>Stale-NAV / Off-Hours</strong>
@@ -95,7 +75,10 @@ export function Desk({
         <dl className="kpi-strip">
           <KpiCell
             label="Treasury NAV"
-            value={dollars(treasury?.markedNavUsdc ?? treasury?.onchainNavUsdc)}
+            value={
+              treasury &&
+              dollars(treasury.markedNavUsdc ?? treasury.onchainNavUsdc)
+            }
             detail={
               treasury?.markedNavUsdc != null
                 ? 'Aerodrome marked · Base Sepolia'
@@ -104,36 +87,28 @@ export function Desk({
                   : 'Base Sepolia valuation'
             }
           />
-          <KpiCell
-            label="Realized / marked PnL"
-            value={
-              treasury?.realizedPnlUsdc == null &&
-              treasury?.markedPnlUsdc == null ? (
-                unavailable
-              ) : (
-                <>
-                  {dollars(treasury?.realizedPnlUsdc)}{' '}
-                  <span className="muted">/</span>{' '}
-                  {dollars(treasury?.markedPnlUsdc)}
-                </>
-              )
-            }
-            detail={
-              treasury?.historyComplete
-                ? 'Indexed cost basis / live market marks'
-                : treasury
-                  ? accountingHistoryDetail(treasury)
-                  : 'Treasury data unavailable'
-            }
-          />
+          {treasury &&
+            (treasury.realizedPnlUsdc != null ||
+              treasury.markedPnlUsdc != null) && (
+              <KpiCell
+                label={
+                  treasury.realizedPnlUsdc == null
+                    ? 'Marked P&L'
+                    : treasury.markedPnlUsdc == null
+                      ? 'Realized P&L'
+                      : 'Realized / marked P&L'
+                }
+                value={[treasury.realizedPnlUsdc, treasury.markedPnlUsdc]
+                  .filter((value) => value != null)
+                  .map(dollars)
+                  .join(' / ')}
+                detail={null}
+              />
+            )}
           <KpiCell
             label="Active epoch"
-            value={status ? `#${status.epoch}` : unavailable}
-            detail={
-              status
-                ? (reasons[status.reason] ?? 'Rebalance status unavailable')
-                : 'Rebalance status unavailable'
-            }
+            value={status ? `#${status.epoch}` : null}
+            detail={status && reasons[status.reason]}
           />
           <KpiCell
             label="Paid requests / sweep volume"
@@ -143,9 +118,7 @@ export function Desk({
                   {proof.activity.paidRequests} <span className="muted">/</span>{' '}
                   {dollars(proof.activity.observedSweepUsdc)}
                 </>
-              ) : (
-                unavailable
-              )
+              ) : null
             }
             detail="Confirmed x402 / observed Tidepool inflow"
           />
@@ -171,37 +144,43 @@ export function Desk({
                 key: item.ticker,
                 cells: [
                   <strong key="ticker">{item.ticker}</strong>,
-                  <SourceValue key="nav" cite={item.nav} format={dollars} />,
-                  <SourceValue key="spot" cite={item.spot} format={dollars} />,
+                  item.nav && (
+                    <SourceValue key="nav" cite={item.nav} format={dollars} />
+                  ),
+                  item.spot && (
+                    <SourceValue key="spot" cite={item.spot} format={dollars} />
+                  ),
                   <span
                     key="spread"
                     className={
                       Number(item.spread?.value) < 0 ? 'signal-pos' : undefined
                     }
                   >
-                    <SourceValue cite={item.spread} format={bps} />
+                    {item.spread && (
+                      <SourceValue cite={item.spread} format={bps} />
+                    )}
                   </span>,
                   <span key="staleness" className="stack">
                     <span
                       className={item.isStaleNav ? 'signal-warn' : undefined}
                     >
-                      {item.nav
-                        ? item.isStaleNav
-                          ? 'Stale'
-                          : 'Fresh'
-                        : unavailable}
+                      {item.nav ? (item.isStaleNav ? 'Stale' : 'Fresh') : null}
                     </span>
                     <span className="mono small">
-                      <SourceValue
-                        cite={item.multiplier}
-                        format={(value) => `${value}×`}
-                      />
+                      {item.multiplier && (
+                        <SourceValue
+                          cite={item.multiplier}
+                          format={(value) => `${value}×`}
+                        />
+                      )}
                     </span>
                   </span>,
-                  <StancePill key="stance" stance={item.stance} />,
+                  item.stance && (
+                    <StancePill key="stance" stance={item.stance} />
+                  ),
                 ],
               }))}
-              empty="Market observations unavailable."
+              empty="No market observations recorded."
             />
             <div className="panel-foot">
               <span>Prices link to their source. Spread is spot vs. NAV.</span>
@@ -245,24 +224,24 @@ export function Desk({
                       ) : (
                         asset
                       ),
-                      percent(target),
-                      percent(live),
+                      target == null ? null : percent(target),
+                      live == null ? null : percent(live),
                       dollars(value),
                     ],
                   }),
                 )}
-                empty="Treasury holdings unavailable."
+                empty="No holdings observed."
               />
             </details>
             <div className="panel-foot">
               <span>
-                {status && (
+                {status && reasons[status.reason] && (
                   <StatusPill tone={status.ready ? 'pos' : 'warn'}>
-                    {reasons[status.reason] ?? 'Rebalance status unavailable'}
+                    {reasons[status.reason]}
                   </StatusPill>
                 )}
               </span>
-              {status && (
+              {status && status.reason !== 12 && (
                 <span className="mono">
                   Deployable {status.deployableUsdc} testnet USDC
                 </span>
@@ -483,9 +462,12 @@ function TrackRecord({
   const committed = proof.calls.filter((call) => call.commitTx);
   const grades = proof.grades;
   const [selected, setSelected] = useState('');
-  const selectedCall =
-    committed.find(({ thesisHash }) => thesisHash === selected) ?? committed[0];
-  const thesis = selectedCall?.thesisHash;
+  const executed = lastExecutedCommitment(proof);
+  const thesis =
+    committed.find(({ thesisHash }) => thesisHash === selected)?.thesisHash ??
+    executed?.thesisHash ??
+    committed[0]?.thesisHash;
+  const selectedCall = committed.find((call) => call.thesisHash === thesis);
   const liveOutcome = useTreasuryOutcome(fixtureOutcome ? undefined : thesis);
   const outcome = fixtureOutcome
     ? fixtureOutcome.thesisHash === thesis
@@ -518,7 +500,7 @@ function TrackRecord({
               {[1, 4, 24]
                 .map(
                   (horizon) =>
-                    `${horizon}h ${grades.some((grade) => grade.callId === call.id && grade.horizonHours === horizon) ? '✓' : 'pending'}`,
+                    `${horizon}h ${grades.some((grade) => grade.callId === call.id && grade.horizonHours === horizon) ? '✓' : ''}`,
                 )
                 .join(' · ')}
             </span>,
@@ -535,6 +517,14 @@ function TrackRecord({
                 value={thesis}
                 onChange={(event) => setSelected(event.target.value)}
               >
+                {executed &&
+                  !committed.some(
+                    (call) => call.thesisHash === executed.thesisHash,
+                  ) && (
+                    <option value={executed.thesisHash}>
+                      {shortHex(executed.thesisHash)}
+                    </option>
+                  )}
                 {committed.map(({ id, thesisHash, observedAt }) => (
                   <option key={id} value={thesisHash}>
                     {time(observedAt)} · {shortHex(thesisHash)}
@@ -543,7 +533,7 @@ function TrackRecord({
               </select>
             </label>
           </div>
-          <TreasuryResult outcome={outcome} thesisHash={thesis} />
+          <TreasuryResult publicDesk outcome={outcome} thesisHash={thesis} />
         </>
       )}
       <section
@@ -569,7 +559,9 @@ function TrackRecord({
                 grade.ticker,
                 `${grade.horizonHours}h`,
                 bps(grade.returnBps),
-                bps(grade.weightedReturnBps),
+                grade.weightedReturnBps === undefined
+                  ? null
+                  : bps(grade.weightedReturnBps),
                 bps(grade.convergenceBps),
                 <a
                   key="mark"

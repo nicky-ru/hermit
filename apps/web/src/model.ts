@@ -44,7 +44,27 @@ export interface Payee {
   address: Hex;
 }
 
+export interface OffHours {
+  message: string;
+  treasuryMessage: string;
+  markets: readonly {
+    ticker: string;
+    reference?: {
+      day: string;
+      price: number;
+      observedAt: string;
+      sourceUrl: string;
+    };
+    spot?: { price: number; observedAt: string; sourceUrl: string };
+    gapBps?: number;
+    stance?: 'wait' | 'neutral';
+    poolReserveUsdc?: number;
+    slippage?: readonly { buyUsdc: number; bps: number }[];
+  }[];
+}
+
 export interface Signal {
+  offHours?: OffHours;
   ticker: string;
   isMarketOpen: boolean;
   observedAt: string;
@@ -200,6 +220,8 @@ export interface TreasuryOutcome {
 }
 
 export interface Brief {
+  offHours?: OffHours;
+  rationale?: string;
   action: Action;
   thesisHash: Hex;
   observedAt: string;
@@ -253,6 +275,8 @@ export interface Tx {
   block?: string;
   epoch?: string;
   swapsCount?: string;
+  treasury?: Hex;
+  thesisHash?: Hex;
   logIndex?: number;
   sourceTxHash?: Hex;
   netFundingUsdc?: string;

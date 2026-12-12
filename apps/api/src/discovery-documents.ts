@@ -110,10 +110,22 @@ const treasuryOutcome = {
     sampleCount: { type: 'integer' },
   },
 };
+const offHours = {
+  type: 'object',
+  description:
+    'Market-closed commentary and cited comparisons for the latest completed session.',
+  properties: {
+    message: { type: 'string' },
+    treasuryMessage: { type: 'string' },
+    markets: { type: 'array', items: jsonObject },
+  },
+};
 const briefResult = {
   type: 'object',
   properties: {
     action: { enum: ['UPDATE_WEIGHTS', 'HOLD', 'PAUSE_OFF_HOURS'] },
+    offHours,
+    rationale: { type: 'string' },
     allocationChange: { enum: ['none', 'proposed'] },
     allocations: {
       type: 'array',
@@ -155,6 +167,7 @@ const signalResult = {
   type: 'object',
   properties: {
     assessment,
+    offHours,
     spotBlockNumber: { type: 'string' },
     validUntil: evidenceValidity,
   },
@@ -332,6 +345,7 @@ function openApi(publicUrl: string, basket?: readonly string[]) {
               properties: {
                 status: { enum: ['quoted', 'approval_required', 'no_trade'] },
                 reason: { type: 'string' },
+                offHours,
                 chainId: { const: 8453 },
                 blockNumber: { type: 'string' },
                 validUntil: dateTime,

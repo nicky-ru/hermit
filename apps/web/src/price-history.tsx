@@ -156,18 +156,18 @@ function HistoryPlot({
               return (
                 <div className="price-history-tooltip" role="status">
                   <strong>{time(new Date(point.at).toISOString())}</strong>
-                  <div>
-                    Coinbase NAV{' '}
-                    {point.nav
-                      ? `${dollars(point.navValue)} · ${time(point.nav.observedAt)}`
-                      : 'Unavailable'}
-                  </div>
-                  <div>
-                    Aerodrome spot{' '}
-                    {point.spot
-                      ? `${dollars(point.spotValue)} · ${time(point.spot.observedAt)}`
-                      : 'Unavailable'}
-                  </div>
+                  {point.nav && (
+                    <div>
+                      Coinbase NAV {dollars(point.navValue)} ·{' '}
+                      {time(point.nav.observedAt)}
+                    </div>
+                  )}
+                  {point.spot && (
+                    <div>
+                      Aerodrome spot {dollars(point.spotValue)} ·{' '}
+                      {time(point.spot.observedAt)}
+                    </div>
+                  )}
                   {spread !== undefined && <div>Spread {bps(spread)}</div>}
                 </div>
               );
@@ -289,7 +289,7 @@ export function PriceHistory({ basket }: { basket: readonly string[] }) {
           <HistoryPlot key={ticker} archive={archive} ticker={ticker} />
         ) : (
           <div className="empty">
-            Price history unavailable.{' '}
+            Could not load price history.{' '}
             <Button onClick={() => setAttempt(attempt + 1)}>Retry</Button>
           </div>
         )}

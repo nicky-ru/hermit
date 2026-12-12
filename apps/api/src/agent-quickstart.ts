@@ -1,3 +1,6 @@
+export const allocationRationale =
+  'On approved updates, NEUTRAL keeps its last committed weight, AVOID targets 0%, and OVERWEIGHT can gain weight within the asset and cash reserve limits.';
+
 export function agentQuickstart(publicUrl?: string) {
   const url = (path: string) =>
     publicUrl ? new URL(path, publicUrl).href : path;
@@ -19,6 +22,8 @@ Start with [GET /discovery/resources](${url('/discovery/resources')}). The free 
 | GET /api/treasury/outcomes/:thesisHash | Verify the commitment, execution outcome, fills, and measured treasury performance for a paid brief | Free |
 
 The ticker signal uses Coinbase's token reference value, which can be stale or affected by a token multiplier. Use a trade draft to check order-size slippage and the quote deadline. The basket action is \`UPDATE_WEIGHTS\`, \`HOLD\`, or \`PAUSE_OFF_HOURS\`. Per-ticker stances are \`OVERWEIGHT\`, \`NEUTRAL\`, or \`AVOID\`.
+
+${allocationRationale} Off-hours purchases return market-closed research.
 
 For schemas and additional discovery metadata, see the [OpenAPI specification](${url('/openapi.json')}) and [x402 manifest](${url('/.well-known/x402')}).
 

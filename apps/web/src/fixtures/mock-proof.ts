@@ -235,7 +235,7 @@ export const mockProof: Proof = {
     realizedPnlUsdc: null,
     markedPnlUsdc: null,
     thesisHash: mockHex('f'),
-    canRebalance: { ready: false, reason: 14, deployableUsdc: '0', epoch: '3' },
+    canRebalance: { ready: false, reason: 12, deployableUsdc: '0', epoch: '3' },
     positions: strip.map(({ ticker }, index) => ({
       ticker,
       address: mockHex(String(index + 1), 40),
@@ -300,6 +300,33 @@ export const mockProof: Proof = {
   toolSummary,
   toolScoreboard: [{ tool: 'liquidity', hits: 1, calls: 1, hitRate: 1 }],
   transactionHistory: [
+    {
+      network: 'eip155:84532',
+      kind: 'weightsCommitted',
+      treasury: mockHex('e', 40),
+      hash: mockHex('3'),
+      epoch: '3',
+      block: '99',
+      thesisHash: mockHex('9'),
+    },
+    {
+      network: 'eip155:84532',
+      kind: 'rebalance',
+      treasury: mockHex('e', 40),
+      hash: mockHex('2'),
+      epoch: '2',
+      block: '98',
+      swapsCount: '3',
+    },
+    {
+      network: 'eip155:84532',
+      kind: 'weightsCommitted',
+      treasury: mockHex('e', 40),
+      hash: mockHex('1'),
+      epoch: '2',
+      block: '97',
+      thesisHash: mockFilledOutcome.thesisHash,
+    },
     {
       network: 'eip155:1301',
       hash: mockPurchase.proofOfPayment.txHash,

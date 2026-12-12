@@ -240,12 +240,12 @@ export function ResearchHistory({
             {ticker} ↗
           </a>,
           summary.typicalSpreadBps === null
-            ? unavailable
+            ? null
             : bps(summary.typicalSpreadBps),
           `${summary.thresholds.overweight} / ${summary.thresholds.avoid} of ${summary.usableObservations}`,
           summary.horizons.map(({ samples }) => samples).join(' / '),
           summary.closures.meanMs === null
-            ? unavailable
+            ? null
             : `${Math.round(summary.closures.meanMs / 60_000)} min`,
           summary.gaps,
         ],

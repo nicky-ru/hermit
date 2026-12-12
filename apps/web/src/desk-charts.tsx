@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { bps, percent, unavailable } from './format.js';
+import { bps, percent } from './format.js';
 import type { Grade, Proof } from './model.js';
 import { Button } from './ui/index.js';
 
@@ -75,8 +75,7 @@ export function AllocationChart({
 }: {
   rows: ReturnType<typeof allocationRows>;
 }) {
-  if (!rows.length)
-    return <p className="empty">Treasury holdings unavailable.</p>;
+  if (!rows.length) return null;
   return (
     <div className="desk-chart">
       <p className="chart-key">
@@ -116,9 +115,8 @@ export function AllocationChart({
             contentStyle={tooltipStyle}
             itemStyle={{ color: ink }}
             cursor={{ fill: 'var(--bg-strip)' }}
-            filterNull={false}
             formatter={(value) =>
-              typeof value === 'number' ? percent(value) : unavailable
+              typeof value === 'number' ? percent(value) : null
             }
           />
           <Bar
@@ -217,7 +215,7 @@ export function GradeChart({
               itemStyle={{ color: ink }}
               cursor={{ fill: 'var(--bg-strip)' }}
               formatter={(value) =>
-                typeof value === 'number' ? bps(value) : unavailable
+                typeof value === 'number' ? bps(value) : null
               }
             />
             <Bar
