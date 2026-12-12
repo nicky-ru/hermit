@@ -1,6 +1,47 @@
 import { expect, it } from 'vitest';
 import { discoveryDocuments } from './discovery-documents.js';
-import { registrationDocument } from './registration.js';
+import {
+  matchesRegistrationUri,
+  registrationDocument,
+} from './registration.js';
+
+it('matches hosted and inline registrations for the configured service', () => {
+  const origin = 'https://research.example';
+  const metadata = 'https://identity.example';
+  const inline = (endpoint: string) =>
+    'data:application/json;base64,' +
+    Buffer.from(
+      JSON.stringify({
+        type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1',
+        services: [{ name: 'web', endpoint }],
+      }),
+    ).toString('base64');
+
+  expect(
+    matchesRegistrationUri(
+      `${metadata}/.well-known/agent-registration.json`,
+      origin,
+      metadata,
+    ),
+  ).toBe(true);
+  expect(
+    matchesRegistrationUri(inline(`${origin}/api/proof`), origin, metadata),
+  ).toBe(true);
+  expect(
+    matchesRegistrationUri(
+      inline('https://other.example/api/proof'),
+      origin,
+      metadata,
+    ),
+  ).toBe(false);
+  expect(
+    matchesRegistrationUri(
+      'data:application/json;base64,invalid',
+      origin,
+      metadata,
+    ),
+  ).toBe(false);
+});
 
 it('advertises callable paid resources, public proof and feedback metadata', () => {
   const origin = 'https://research.example';

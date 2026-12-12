@@ -25,6 +25,7 @@ import { createCheckout } from './checkout.js';
 import { type ApiEnv, parseApiEnv, writesAllowed } from './env.js';
 import { makeFeedbackSender } from './feedback.js';
 import { openPostgres } from './postgres.js';
+import { matchesRegistrationUri } from './registration.js';
 import { createResearch } from './research.js';
 import { openStore } from './store.js';
 import { transactionJournal } from './transactions.js';
@@ -198,9 +199,11 @@ export async function createRuntime(
                 ],
               });
               if (
-                tokenUri !==
-                new URL('/.well-known/agent-registration.json', metadataUrl)
-                  .href
+                !matchesRegistrationUri(
+                  tokenUri,
+                  env.PUBLIC_BASE_URL,
+                  metadataUrl,
+                )
               )
                 return null;
               const buyer = env.DEMO_BUYER_PRIVATE_KEY;

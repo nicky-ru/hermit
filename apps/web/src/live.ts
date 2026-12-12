@@ -80,7 +80,10 @@ export function useProof() {
   return {
     proof,
     error,
-    reload: useCallback(() => setRefresh((count) => count + 1), []),
+    reload: useCallback(() => {
+      setError('');
+      setRefresh((count) => count + 1);
+    }, []),
   };
 }
 

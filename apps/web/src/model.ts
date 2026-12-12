@@ -291,6 +291,11 @@ export interface Proof {
     address: Hex;
     blockNumber: string;
     historyComplete: boolean;
+    accountingHistory?:
+      | 'current'
+      | 'start_block_missing'
+      | 'index_missing'
+      | 'index_lagging';
     usdcBalance: string;
     onchainNavUsdc: string;
     markedNavUsdc: number | null;

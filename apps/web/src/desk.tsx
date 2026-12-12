@@ -12,6 +12,7 @@ import {
   weight,
 } from './evidence.js';
 import {
+  accountingHistoryDetail,
   bps,
   dollars,
   percent,
@@ -106,7 +107,9 @@ export function Desk({
             detail={
               treasury?.historyComplete
                 ? 'Indexed cost basis / live market marks'
-                : 'Complete accounting history required'
+                : treasury
+                  ? accountingHistoryDetail(treasury)
+                  : 'Treasury data unavailable'
             }
           />
           <KpiCell

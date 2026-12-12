@@ -12,7 +12,43 @@ import {
   parseTransaction,
   stringToHex,
 } from 'viem';
+import { z } from 'zod';
 import type { PaymentRecord, SignedFeedback } from './store.js';
+
+const inlineRegistration = z.object({
+  type: z.literal('https://eips.ethereum.org/EIPS/eip-8004#registration-v1'),
+  active: z.boolean().optional(),
+  services: z.array(z.object({ name: z.string(), endpoint: z.string() })),
+});
+
+export function matchesRegistrationUri(
+  uri: string,
+  publicUrl: string,
+  metadataUrl: string,
+) {
+  if (uri === new URL('/.well-known/agent-registration.json', metadataUrl).href)
+    return true;
+  const prefix = 'data:application/json;base64,';
+  if (!uri.startsWith(prefix)) return false;
+  try {
+    const profile = inlineRegistration.parse(
+      JSON.parse(
+        Buffer.from(uri.slice(prefix.length), 'base64').toString('utf8'),
+      ),
+    );
+    const homepage = new URL('/', publicUrl).href;
+    const proof = new URL('/api/proof', publicUrl).href;
+    return (
+      profile.active !== false &&
+      profile.services.some(
+        ({ name, endpoint }) =>
+          name === 'web' && (endpoint === homepage || endpoint === proof),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 
 const logo = readFileSync(
   new URL('./assets/hermit-logo.png', import.meta.url),

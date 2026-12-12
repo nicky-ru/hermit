@@ -26,7 +26,11 @@ function App() {
   const { proof, error, reload } = useProof();
   return (
     <>
-      <Telemetry proof={proof} playground={playground} />
+      <Telemetry
+        proof={proof}
+        loading={!proof && !error}
+        playground={playground}
+      />
       <main className="shell">
         {!playground && <Landing proof={proof} loading={!proof && !error} />}
         <div id={playground ? undefined : 'research-desk'}>
@@ -160,9 +164,11 @@ function Footer() {
 
 function Telemetry({
   proof,
+  loading = false,
   playground,
 }: {
   proof: Proof | null;
+  loading?: boolean;
   playground: boolean;
 }) {
   const agent = proof?.identity.registrations[0];
@@ -187,14 +193,21 @@ function Telemetry({
             </a>
           ) : (
             <StatusPill>
-              ERC-8004 · {agent ? 'Unverified' : 'Unavailable'}
+              ERC-8004 ·{' '}
+              {loading
+                ? 'Loading…'
+                : agent
+                  ? 'Check unavailable'
+                  : 'Unavailable'}
             </StatusPill>
           )}
           <StatusPill
             tone={market === undefined ? 'neutral' : market ? 'pos' : 'warn'}
           >
             {market === undefined
-              ? 'Market status unavailable'
+              ? loading
+                ? 'Loading market status…'
+                : 'Market status unavailable'
               : market
                 ? 'NYSE Open'
                 : 'Stale-NAV / Off-Hours'}
