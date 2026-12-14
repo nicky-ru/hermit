@@ -24,6 +24,18 @@
       "entrypoint": "index.ts",
       "installCommand": "pnpm install --frozen-lockfile",
       "functions": { "index.ts": { "maxDuration": 300 } }
+    },
+    "worker": {
+      "root": "apps/api",
+      "framework": null,
+      "entrypoint": "maintain.ts",
+      "installCommand": "pnpm install --frozen-lockfile",
+      "functions": {
+        "maintain.ts": {
+          "maxDuration": 300,
+          "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+        }
+      }
     }
   },
   "headers": [
@@ -70,11 +82,12 @@
     { "source": "/x402/signal/:ticker", "destination": { "service": "api" } },
     { "source": "/discovery/resources", "destination": { "service": "api" } }
   ],
-  "daemons": {
+  "schedules": {
     "indexer": {
-      "root": ".",
-      "entrypoint": "Dockerfile.worker",
-      "instances": { "iad1": 1 }
+      "schedule": "0 * * * *",
+      "jitter": 5,
+      "service": "worker",
+      "function": "maintain"
     }
   }
 }
