@@ -24,16 +24,6 @@
       "entrypoint": "index.ts",
       "installCommand": "pnpm install --frozen-lockfile",
       "functions": { "index.ts": { "maxDuration": 300 } }
-    },
-    "worker": {
-      "root": "apps/worker",
-      "installCommand": "pnpm install --frozen-lockfile",
-      "functions": {
-        "api/maintain.ts": {
-          "maxDuration": 300,
-          "experimentalTriggers": [{ "type": "schedule/v1beta" }]
-        }
-      }
     }
   },
   "headers": [
@@ -68,6 +58,7 @@
       "destination": { "service": "api" }
     },
     { "source": "/api/proof", "destination": { "service": "api" } },
+    { "source": "/api/internal/maintain", "destination": { "service": "api" } },
     { "source": "/api/playground/buy", "destination": { "service": "api" } },
     { "source": "/api/feedback/payload", "destination": { "service": "api" } },
     {
@@ -84,8 +75,8 @@
     "indexer": {
       "schedule": "0 * * * *",
       "jitter": 5,
-      "service": "worker",
-      "function": "api/maintain"
+      "path": "/api/internal/maintain",
+      "requestMethod": "POST"
     }
   }
 }

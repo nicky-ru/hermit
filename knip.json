@@ -2,10 +2,7 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "workspaces": {
     "apps/api": {
-      "entry": ["index.ts", "maintain.ts", "src/**/*.test.ts"]
-    },
-    "apps/worker": {
-      "entry": ["api/maintain.ts"]
+      "entry": ["index.ts", "src/**/*.test.ts"]
     },
     "packages/contracts": {
       "entry": ["ignition/modules/*.ts", "scripts/*.ts"]

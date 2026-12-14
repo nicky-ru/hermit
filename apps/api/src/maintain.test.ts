@@ -1,41 +1,39 @@
-import { describe, expect, it, vi } from 'vitest';
-import { runScheduledMaintenance } from '../maintain.js';
-import type { ApiEnv } from './env.js';
+import { describe, expect, it } from 'vitest';
+import { isAuthorizedCronRequest } from '../maintain.js';
 
-describe('scheduled maintenance handler', () => {
-  it('calls maintain() once and closes the runtime on success', async () => {
-    const fakeEnv = { HERMIT_DB_SCOPE: 'test' } as unknown as ApiEnv;
-    const parseEnv = vi.fn(() => fakeEnv);
-    const maintain = vi.fn(async () => undefined);
-    const close = vi.fn(async () => undefined);
-    const createRuntime = vi.fn(async () => ({ maintain, close }));
-    const env = { SAMPLE: '1' };
-
-    await runScheduledMaintenance({ env, parseEnv, createRuntime });
-
-    expect(parseEnv).toHaveBeenCalledWith(env);
-    expect(createRuntime).toHaveBeenCalledWith(fakeEnv);
-    expect(maintain).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledTimes(1);
+describe('isAuthorizedCronRequest', () => {
+  it('accepts a matching Bearer token', () => {
+    expect(
+      isAuthorizedCronRequest(
+        'Bearer super-secret-cron-token',
+        'super-secret-cron-token',
+      ),
+    ).toBe(true);
   });
 
-  it('still calls close() and propagates the error when maintain() rejects', async () => {
-    const fakeEnv = { HERMIT_DB_SCOPE: 'test' } as unknown as ApiEnv;
-    const failure = new Error('maintenance failed');
-    const maintain = vi.fn(async () => {
-      throw failure;
-    });
-    const close = vi.fn(async () => undefined);
+  it('rejects missing secret or missing authorization header', () => {
+    expect(isAuthorizedCronRequest('Bearer anything', undefined)).toBe(false);
+    expect(isAuthorizedCronRequest('Bearer anything', '')).toBe(false);
+    expect(isAuthorizedCronRequest(undefined, 'super-secret-cron-token')).toBe(
+      false,
+    );
+  });
 
-    await expect(
-      runScheduledMaintenance({
-        env: {},
-        parseEnv: () => fakeEnv,
-        createRuntime: async () => ({ maintain, close }),
-      }),
-    ).rejects.toThrow(failure);
-
-    expect(maintain).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledTimes(1);
+  it('rejects wrong token or length-mismatched header', () => {
+    expect(
+      isAuthorizedCronRequest(
+        'Bearer super-secret-wrong-tok',
+        'super-secret-cron-token',
+      ),
+    ).toBe(false);
+    expect(
+      isAuthorizedCronRequest('Bearer short', 'super-secret-cron-token'),
+    ).toBe(false);
+    expect(
+      isAuthorizedCronRequest(
+        'Basic super-secret-cron-token',
+        'super-secret-cron-token',
+      ),
+    ).toBe(false);
   });
 });

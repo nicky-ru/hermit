@@ -1,26 +1,16 @@
-import { type ApiEnv, parseApiEnv } from './src/env.js';
-import { createRuntime } from './src/server.js';
+import { timingSafeEqual } from 'node:crypto';
 
-export interface MaintenanceRuntime {
-  maintain(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface MaintenanceDeps {
-  env?: Record<string, string | undefined> | undefined;
-  parseEnv?: ((raw: Record<string, string | undefined>) => ApiEnv) | undefined;
-  createRuntime?: ((env: ApiEnv) => Promise<MaintenanceRuntime>) | undefined;
-}
-
-export async function runScheduledMaintenance(
-  deps: MaintenanceDeps = {},
-): Promise<void> {
-  const parseEnv = deps.parseEnv ?? parseApiEnv;
-  const makeRuntime = deps.createRuntime ?? createRuntime;
-  const runtime = await makeRuntime(parseEnv(deps.env ?? process.env));
-  try {
-    await runtime.maintain();
-  } finally {
-    await runtime.close();
-  }
+/**
+ * Verifies the Bearer token sent by Vercel Schedules against `CRON_SECRET`.
+ * Fails closed when `CRON_SECRET` is unset or empty.
+ */
+export function isAuthorizedCronRequest(
+  authorization: string | undefined,
+  secret: string | undefined,
+): boolean {
+  if (!secret || !authorization) return false;
+  const expected = Buffer.from(`Bearer ${secret}`, 'utf8');
+  const actual = Buffer.from(authorization, 'utf8');
+  if (expected.length !== actual.length) return false;
+  return timingSafeEqual(expected, actual);
 }
