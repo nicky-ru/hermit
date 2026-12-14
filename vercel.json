@@ -58,6 +58,7 @@
       "destination": { "service": "api" }
     },
     { "source": "/api/proof", "destination": { "service": "api" } },
+    { "source": "/api/internal/maintain", "destination": { "service": "api" } },
     { "source": "/api/playground/buy", "destination": { "service": "api" } },
     { "source": "/api/feedback/payload", "destination": { "service": "api" } },
     {
@@ -70,11 +71,12 @@
     { "source": "/x402/signal/:ticker", "destination": { "service": "api" } },
     { "source": "/discovery/resources", "destination": { "service": "api" } }
   ],
-  "daemons": {
+  "schedules": {
     "indexer": {
-      "root": ".",
-      "entrypoint": "Dockerfile.worker",
-      "instances": { "iad1": 1 }
+      "schedule": "0 * * * *",
+      "jitter": 5,
+      "path": "/api/internal/maintain",
+      "requestMethod": "POST"
     }
   }
 }

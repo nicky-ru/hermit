@@ -20,6 +20,7 @@ import strategyJson from '@hermit/base-stocks/strategy.default.json' with {
 import { createPublicClient, getAddress, type Hex, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
+import { isAuthorizedCronRequest } from '../maintain.js';
 import { createApp } from './app.js';
 import { createCheckout } from './checkout.js';
 import { type ApiEnv, parseApiEnv, writesAllowed } from './env.js';
@@ -243,41 +244,60 @@ export async function createRuntime(
         }).base,
         wallets.basePublic,
       );
+    const maintain = async () => {
+      if (env.HERMIT_MAINTENANCE_ENABLED === '0') return;
+      const owner = randomUUID();
+      if (!(await store.claim('maintenance', owner, 120))) return;
+      try {
+        const results = await Promise.allSettled([
+          store.pruneExpiredAuthorizations(Math.floor(Date.now() / 1000)),
+          research.grade(),
+          treasury.indexHistory(),
+          ...(automator
+            ? [
+                indexReactiveHistory({
+                  rpc: env.REACTIVE_LASNA_RPC_URL,
+                  automator,
+                  store,
+                }),
+              ]
+            : []),
+          ...(writesEnabled
+            ? [
+                checkout.maintain(),
+                payments.drain(),
+                feedbackJournal ? feedbackJournal.drain() : undefined,
+              ]
+            : []),
+        ]);
+        if (results.some((result) => result.status === 'rejected'))
+          throw new Error('A maintenance task did not finish');
+      } finally {
+        await store.release('maintenance', owner);
+      }
+    };
+    app.post('/api/internal/maintain', async (req, res) => {
+      if (!isAuthorizedCronRequest(req.get('authorization'), env.CRON_SECRET)) {
+        res
+          .set('Cache-Control', 'no-store')
+          .status(401)
+          .json({ error: 'Unauthorized' });
+        return;
+      }
+      try {
+        await maintain();
+        res.set('Cache-Control', 'no-store').status(200).json({ ok: true });
+      } catch {
+        res
+          .set('Cache-Control', 'no-store')
+          .status(500)
+          .json({ error: 'Maintenance failed' });
+      }
+    });
     return {
       app,
       prepareUnichainDemo: checkout.prepareUnichainDemo,
-      async maintain() {
-        if (env.HERMIT_MAINTENANCE_ENABLED === '0') return;
-        const owner = randomUUID();
-        if (!(await store.claim('maintenance', owner, 120))) return;
-        try {
-          const results = await Promise.allSettled([
-            store.pruneExpiredAuthorizations(Math.floor(Date.now() / 1000)),
-            research.grade(),
-            treasury.indexHistory(),
-            ...(automator
-              ? [
-                  indexReactiveHistory({
-                    rpc: env.REACTIVE_LASNA_RPC_URL,
-                    automator,
-                    store,
-                  }),
-                ]
-              : []),
-            ...(writesEnabled
-              ? [
-                  checkout.maintain(),
-                  payments.drain(),
-                  feedbackJournal ? feedbackJournal.drain() : undefined,
-                ]
-              : []),
-          ]);
-          if (results.some((result) => result.status === 'rejected'))
-            throw new Error('A maintenance task did not finish');
-        } finally {
-          await store.release('maintenance', owner);
-        }
-      },
+      maintain,
       close: () => store.close(),
     };
   } catch (error) {

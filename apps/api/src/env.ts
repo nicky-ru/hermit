@@ -113,6 +113,7 @@ const apiEnvSchema = z
       .enum(['development', 'preview', 'production'])
       .default('development'),
     VERCEL_ENV: z.enum(['development', 'preview', 'production']).optional(),
+    CRON_SECRET: optionalNonEmpty,
     HERMIT_WRITES_ENABLED: z.enum(['0', '1']).optional(),
     HERMIT_MAINTENANCE_ENABLED: z.enum(['0', '1']).optional(),
     ERC8004_METADATA_ORIGIN: secureOrigin
