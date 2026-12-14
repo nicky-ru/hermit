@@ -1,4 +1,3 @@
-import { handleSchedule } from '@vercel/schedules';
 import { type ApiEnv, parseApiEnv } from './src/env.js';
 import { createRuntime } from './src/server.js';
 
@@ -25,7 +24,3 @@ export async function runScheduledMaintenance(
     await runtime.close();
   }
 }
-
-export const POST = handleSchedule(async () => {
-  await runScheduledMaintenance();
-});

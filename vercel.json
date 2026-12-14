@@ -26,11 +26,10 @@
       "functions": { "index.ts": { "maxDuration": 300 } }
     },
     "worker": {
-      "root": "apps/api",
-      "entrypoint": "maintain.ts",
+      "root": "apps/worker",
       "installCommand": "pnpm install --frozen-lockfile",
       "functions": {
-        "maintain.ts": {
+        "api/maintain.ts": {
           "maxDuration": 300,
           "experimentalTriggers": [{ "type": "schedule/v1beta" }]
         }
@@ -86,7 +85,7 @@
       "schedule": "0 * * * *",
       "jitter": 5,
       "service": "worker",
-      "function": "maintain"
+      "function": "api/maintain"
     }
   }
 }

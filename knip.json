@@ -4,6 +4,9 @@
     "apps/api": {
       "entry": ["index.ts", "maintain.ts", "src/**/*.test.ts"]
     },
+    "apps/worker": {
+      "entry": ["api/maintain.ts"]
+    },
     "packages/contracts": {
       "entry": ["ignition/modules/*.ts", "scripts/*.ts"]
     }
