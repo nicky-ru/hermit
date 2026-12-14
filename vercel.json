@@ -27,7 +27,6 @@
     },
     "worker": {
       "root": "apps/api",
-      "framework": null,
       "entrypoint": "maintain.ts",
       "installCommand": "pnpm install --frozen-lockfile",
       "functions": {
