@@ -5,11 +5,12 @@ import {
   type StockSnapshot,
   unsignedSwap,
 } from '@hermit/base-stocks';
+import { paidResearch } from '@hermit/base-stocks/erc8004';
 import { getAddress, parseUnits, zeroAddress } from 'viem';
 import { z } from 'zod';
 import type { ResearchSummary } from './research-history.js';
 
-export const tradePath = '/x402/trade-draft';
+export const tradePath = paidResearch.tradeDraft.path;
 const amount = z.string().regex(/^(0|[1-9]\d{0,23})$/);
 export const tradeDraftInput = z
   .object({

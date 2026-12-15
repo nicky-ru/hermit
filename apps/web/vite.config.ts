@@ -6,6 +6,7 @@ import {
   homepageFormat,
   markdownType,
   quickstartPath,
+  skillPath,
 } from './homepage-format.js';
 
 // The standalone Vite dev server proxies API requests to the local Express process.
@@ -20,7 +21,7 @@ export default defineConfig({
           const path = req.url?.split('?')[0];
           if (
             (req.method !== 'GET' && req.method !== 'HEAD') ||
-            (path !== '/' && path !== quickstartPath)
+            (path !== '/' && path !== quickstartPath && path !== skillPath)
           )
             return next();
 

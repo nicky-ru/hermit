@@ -995,6 +995,65 @@ it('binds a paid trade draft to its normalized body and returns the original res
   const live = await fixture({ tradeDraft });
   const { origin, close } = await live.listen(openStore(':memory:'));
   try {
+    const [
+      registrationRes,
+      manifestRes,
+      discoveryRes,
+      openApiRes,
+      llmsRes,
+      skillRes,
+    ] = await Promise.all([
+      fetch(`${origin}/.well-known/agent-registration.json`),
+      fetch(`${origin}/.well-known/x402`),
+      fetch(`${origin}/discovery/resources`),
+      fetch(`${origin}/openapi.json`),
+      fetch(`${origin}/llms.txt`),
+      fetch(`${origin}/SKILL.md`),
+    ]);
+    for (const res of [
+      registrationRes,
+      manifestRes,
+      discoveryRes,
+      openApiRes,
+      llmsRes,
+      skillRes,
+    ]) {
+      expect(res.status).toBe(200);
+    }
+    const [registration, manifest, discovery, openApi, llmsText, skillText] =
+      await Promise.all([
+        registrationRes.json(),
+        manifestRes.json(),
+        discoveryRes.json(),
+        openApiRes.json(),
+        llmsRes.text(),
+        skillRes.text(),
+      ]);
+    const expectedOrigin = 'https://example.com';
+    const expectedPaidUrls = discovery.items.map(
+      (item: { resource: string }) => item.resource,
+    );
+    expect(expectedPaidUrls).toContain(`${expectedOrigin}/x402/trade-draft`);
+    expect(
+      registration.services
+        .filter((service: { x402Support: boolean }) => service.x402Support)
+        .map((service: { endpoint: string }) => service.endpoint),
+    ).toEqual(expectedPaidUrls);
+    expect(manifest.agentRegistration).toBe(
+      `${expectedOrigin}/.well-known/agent-registration.json`,
+    );
+    expect(
+      manifest.resources.map((resource: { url: string }) => resource.url),
+    ).toEqual(expectedPaidUrls);
+    expect(manifest.resources).toContainEqual(
+      expect.objectContaining({
+        url: `${expectedOrigin}/x402/trade-draft`,
+        method: 'POST',
+      }),
+    );
+    expect(openApi.paths['/x402/trade-draft']).toHaveProperty('post');
+    expect(skillText).toBe(llmsText);
+
     const url = `${origin}/x402/trade-draft`;
     const order = {
       ticker: 'TEST',

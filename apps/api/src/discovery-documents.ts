@@ -224,7 +224,11 @@ function paidOperation(operationId: string, summary: string, result: object) {
   };
 }
 
-function openApi(publicUrl: string, basket?: readonly string[]) {
+function openApi(
+  publicUrl: string,
+  basket?: readonly string[],
+  options: { includeTradeDraft?: boolean | undefined } = {},
+) {
   const url = (path: string) => new URL(path, publicUrl).href;
   const tickerSignal = paidOperation(
     'buyTickerSignal',
@@ -335,83 +339,92 @@ function openApi(publicUrl: string, basket?: readonly string[]) {
           },
         },
       },
-      '/x402/trade-draft': {
-        post: {
-          ...paidOperation(
-            'buyTradeDraft',
-            'Buy a personalized unsigned Base swap draft',
-            {
-              type: 'object',
-              properties: {
-                status: { enum: ['quoted', 'approval_required', 'no_trade'] },
-                reason: { type: 'string' },
-                offHours,
-                chainId: { const: 8453 },
-                blockNumber: { type: 'string' },
-                validUntil: dateTime,
-                minimumOut: { type: 'string' },
-                transaction: jsonObject,
-              },
-            },
-          ),
-          requestBody: {
-            required: true,
-            content: {
-              [jsonType]: {
-                schema: {
-                  type: 'object',
-                  additionalProperties: false,
-                  required: [
-                    'ticker',
-                    'side',
-                    'wallet',
-                    'budgetUsdc',
-                    'position',
-                    'positionCap',
-                    'maxSlippageBps',
-                    'maxPriceImpactBps',
-                    'horizonHours',
-                  ],
-                  properties: {
-                    ticker: {
-                      type: 'string',
-                      ...(basket ? { enum: basket } : {}),
+      ...(options.includeTradeDraft === false
+        ? {}
+        : {
+            [paidResearch.tradeDraft.path]: {
+              post: {
+                ...paidOperation(
+                  'buyTradeDraft',
+                  'Buy a personalized unsigned Base swap draft',
+                  {
+                    type: 'object',
+                    properties: {
+                      status: {
+                        enum: ['quoted', 'approval_required', 'no_trade'],
+                      },
+                      reason: { type: 'string' },
+                      offHours,
+                      chainId: { const: 8453 },
+                      blockNumber: { type: 'string' },
+                      validUntil: dateTime,
+                      minimumOut: { type: 'string' },
+                      transaction: jsonObject,
                     },
-                    side: { enum: ['buy', 'sell'] },
-                    wallet: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' },
-                    budgetUsdc: {
-                      type: 'string',
-                      description:
-                        'USDC in six-decimal base units. On a sell, the USDC-equivalent input size.',
+                  },
+                ),
+                requestBody: {
+                  required: true,
+                  content: {
+                    [jsonType]: {
+                      schema: {
+                        type: 'object',
+                        additionalProperties: false,
+                        required: [
+                          'ticker',
+                          'side',
+                          'wallet',
+                          'budgetUsdc',
+                          'position',
+                          'positionCap',
+                          'maxSlippageBps',
+                          'maxPriceImpactBps',
+                          'horizonHours',
+                        ],
+                        properties: {
+                          ticker: {
+                            type: 'string',
+                            ...(basket ? { enum: basket } : {}),
+                          },
+                          side: { enum: ['buy', 'sell'] },
+                          wallet: {
+                            type: 'string',
+                            pattern: '^0x[0-9a-fA-F]{40}$',
+                          },
+                          budgetUsdc: {
+                            type: 'string',
+                            description:
+                              'USDC in six-decimal base units. On a sell, the USDC-equivalent input size.',
+                          },
+                          position: {
+                            type: 'string',
+                            description:
+                              'Stock token balance in base units at the quote block.',
+                          },
+                          positionCap: {
+                            type: 'string',
+                            description:
+                              'Maximum stock token balance in base units for buy quotes.',
+                          },
+                          maxSlippageBps: {
+                            type: 'integer',
+                            minimum: 1,
+                            maximum: 500,
+                          },
+                          maxPriceImpactBps: {
+                            type: 'integer',
+                            minimum: 1,
+                            maximum: 1000,
+                          },
+                          horizonHours: { enum: [1, 4, 24] },
+                        },
+                      },
                     },
-                    position: {
-                      type: 'string',
-                      description:
-                        'Stock token balance in base units at the quote block.',
-                    },
-                    positionCap: {
-                      type: 'string',
-                      description:
-                        'Maximum stock token balance in base units for buy quotes.',
-                    },
-                    maxSlippageBps: {
-                      type: 'integer',
-                      minimum: 1,
-                      maximum: 500,
-                    },
-                    maxPriceImpactBps: {
-                      type: 'integer',
-                      minimum: 1,
-                      maximum: 1000,
-                    },
-                    horizonHours: { enum: [1, 4, 24] },
                   },
                 },
               },
             },
-          },
-        },
-      },
+          }),
       '/api/feedback/payload': {
         post: {
           operationId: 'getFeedbackMetadata',
@@ -463,9 +476,10 @@ function openApi(publicUrl: string, basket?: readonly string[]) {
 export function discoveryDocuments(
   publicUrl: string,
   basket?: readonly string[],
+  options: { includeTradeDraft?: boolean | undefined } = {},
 ) {
   const url = (path: string) => new URL(path, publicUrl).href;
-  const resources = agentRegistration(publicUrl, undefined, basket)
+  const resources = agentRegistration(publicUrl, undefined, basket, options)
     .services.filter(({ x402Support }) => x402Support)
     .map(({ endpoint, method, description, capabilities }) => ({
       url: endpoint,
@@ -480,6 +494,7 @@ export function discoveryDocuments(
       body: JSON.stringify({
         name: 'Hermit',
         x402Version: 2,
+        agentRegistration: url(discoveryPaths.agentRegistration),
         discovery: url(catalogue),
         openapi: url(discoveryPaths.openApi),
         llms: url(discoveryPaths.llms),
@@ -489,7 +504,7 @@ export function discoveryDocuments(
     {
       path: discoveryPaths.openApi,
       type: jsonType,
-      body: JSON.stringify(openApi(publicUrl, basket)),
+      body: JSON.stringify(openApi(publicUrl, basket, options)),
     },
     {
       path: discoveryPaths.llms,
