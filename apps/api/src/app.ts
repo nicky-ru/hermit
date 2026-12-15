@@ -170,6 +170,8 @@ export async function createApp(deps: {
     payments.requirements(paidResearch.brief.amount),
   ]);
 
+  const discoveryOptions = { includeTradeDraft: Boolean(research.tradeDraft) };
+
   const describe = (checkout: Checkout) =>
     payments.server.createPaymentRequiredResponse(
       checkout.tier === 'signal' ? signalTerms : briefTerms,
@@ -177,7 +179,7 @@ export async function createApp(deps: {
         url: new URL(checkout.path, publicUrl).href,
         description:
           checkout.tier === 'trade'
-            ? 'Personalized Base trade draft'
+            ? paidResearch.tradeDraft.description
             : checkout.ticker === undefined
               ? paidResearch.brief.description
               : paidResearch.signal.description(checkout.ticker),
@@ -381,12 +383,27 @@ export async function createApp(deps: {
   app.get('/.well-known/hermit.svg', (_req, res) =>
     res.type('image/svg+xml').send(profileImage),
   );
-  app.get('/.well-known/agent-registration.json', (_req, res) =>
-    res.json(registrationDocument(publicUrl, metadataUrl, agentId, basket)),
+  app.get(discoveryPaths.agentRegistration, (_req, res) =>
+    res.json(
+      registrationDocument(
+        publicUrl,
+        metadataUrl,
+        agentId,
+        basket,
+        discoveryOptions,
+      ),
+    ),
   );
-  for (const document of discoveryDocuments(publicUrl, basket)) {
+  const documents = discoveryDocuments(publicUrl, basket, discoveryOptions);
+  for (const document of documents) {
     app.get(document.path, (_req, res) =>
       res.type(document.type).send(document.body),
+    );
+  }
+  const quickstart = documents.find(({ path }) => path === discoveryPaths.llms);
+  if (quickstart) {
+    app.get(discoveryPaths.skill, (_req, res) =>
+      res.type(quickstart.type).send(quickstart.body),
     );
   }
   app.get(discoveryPaths.resources, async (_req, res) => {
@@ -414,7 +431,7 @@ export async function createApp(deps: {
     if (research.tradeDraft)
       items.push({
         resource: new URL(tradePath, publicUrl).href,
-        description: 'Personalized Base trade draft',
+        description: paidResearch.tradeDraft.description,
         type: 'http',
         x402Version: 2,
         accepts: briefTerms,
@@ -422,7 +439,8 @@ export async function createApp(deps: {
           method: 'POST',
           mimeType: 'application/json',
           tier: 'trade',
-          capabilities: ['trade-draft'],
+          capabilities: paidResearch.tradeDraft
+            .capabilities as readonly string[],
         },
       });
     res.set('Link', discoveryLinkHeader).json({ x402Version: 2, items });

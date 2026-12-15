@@ -25,7 +25,7 @@ The ticker signal uses Coinbase's token reference value, which can be stale or a
 
 ${allocationRationale} Off-hours purchases return market-closed research.
 
-For schemas and additional discovery metadata, see the [OpenAPI specification](${url('/openapi.json')}) and [x402 manifest](${url('/.well-known/x402')}).
+For schemas and additional discovery metadata, see the [OpenAPI specification](${url('/openapi.json')}), [x402 manifest](${url('/.well-known/x402')}), and [ERC-8004 agent registration](${url('/.well-known/agent-registration.json')}).
 
 ## Buy research with x402 v2
 

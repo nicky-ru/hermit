@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import {
   agentRegistration,
+  discoveryPaths,
   ERC8004_IDENTITY,
   ERC8004_REPUTATION,
   reputationRegistryAbi,
@@ -26,7 +27,7 @@ export function matchesRegistrationUri(
   publicUrl: string,
   metadataUrl: string,
 ) {
-  if (uri === new URL('/.well-known/agent-registration.json', metadataUrl).href)
+  if (uri === new URL(discoveryPaths.agentRegistration, metadataUrl).href)
     return true;
   const prefix = 'data:application/json;base64,';
   if (!uri.startsWith(prefix)) return false;
@@ -61,9 +62,10 @@ export function registrationDocument(
   metadataUrl: string,
   agentId?: string,
   basket?: readonly string[],
+  options?: { includeTradeDraft?: boolean | undefined },
 ) {
   return {
-    ...agentRegistration(publicUrl, agentId, basket),
+    ...agentRegistration(publicUrl, agentId, basket, options),
     image: new URL('/.well-known/hermit.svg', metadataUrl).href,
   };
 }

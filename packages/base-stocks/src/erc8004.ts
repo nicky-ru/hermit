@@ -19,10 +19,12 @@ export const reputationRegistryAbi = parseAbi([
 ]);
 
 export const discoveryPaths = {
+  agentRegistration: '/.well-known/agent-registration.json',
   resources: '/discovery/resources',
   manifest: '/.well-known/x402',
   openApi: '/openapi.json',
   llms: '/llms.txt',
+  skill: '/SKILL.md',
 } as const;
 
 export const paidResearch = {
@@ -44,12 +46,20 @@ export const paidResearch = {
       `Cited ${ticker} signal with Coinbase NAV, Aerodrome spot, spread, and staleness.`,
     capabilities: ['ticker-research', 'market-dislocation', 'source-citations'],
   },
+  tradeDraft: {
+    path: '/x402/trade-draft',
+    amount: '250000',
+    description:
+      'Personalized unsigned Base swap draft with size-specific quotes and slippage limits.',
+    capabilities: ['trade-draft', 'execution-quotes', 'unsigned-swap'],
+  },
 } as const;
 
 export function agentRegistration(
   publicUrl: string,
   agentId?: string,
   basket: readonly string[] = strategy.basket,
+  options: { includeTradeDraft?: boolean | undefined } = {},
 ) {
   const service = (
     name: string,
@@ -116,6 +126,12 @@ export function agentRegistration(
         ['agent-documentation'],
       ),
       service(
+        'skill',
+        discoveryPaths.skill,
+        'Alias for the Hermit agent quickstart guide.',
+        ['agent-documentation'],
+      ),
+      service(
         'x402-brief',
         paidResearch.brief.path,
         paidResearch.brief.description,
@@ -133,6 +149,18 @@ export function agentRegistration(
           true,
         ),
       ),
+      ...(options.includeTradeDraft === false
+        ? []
+        : [
+            service(
+              'x402-trade-draft',
+              paidResearch.tradeDraft.path,
+              paidResearch.tradeDraft.description,
+              paidResearch.tradeDraft.capabilities,
+              'POST',
+              true,
+            ),
+          ]),
       service(
         'feedback-metadata',
         '/api/feedback/payload',

@@ -1,4 +1,5 @@
 export const quickstartPath = '/llms.txt';
+export const skillPath = '/SKILL.md';
 export const markdownType = 'text/markdown; charset=utf-8';
 
 export function homepageFormat(accept: string | undefined | null) {

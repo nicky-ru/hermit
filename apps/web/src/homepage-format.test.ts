@@ -26,6 +26,7 @@ describe('homepage content negotiation', () => {
     );
     const html = proxy(new Request(url, { headers: { Accept: 'text/html' } }));
     const direct = proxy(new Request(new URL('/llms.txt', url)));
+    const skill = proxy(new Request(new URL('/SKILL.md', url)));
     const head = proxy(
       new Request(url, {
         method: 'HEAD',
@@ -35,6 +36,10 @@ describe('homepage content negotiation', () => {
     const body = await markdown.text();
     expect(body).toContain('GET /discovery/resources');
     expect(await direct.text()).toBe(body);
+    expect(await skill.text()).toBe(body);
+    expect(skill.headers.get('Content-Type')).toBe(
+      'text/markdown; charset=utf-8',
+    );
     expect(await head.text()).toBe('');
     expect(markdown.headers.get('Content-Type')).toBe(
       'text/markdown; charset=utf-8',

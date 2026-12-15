@@ -57,6 +57,7 @@ it('advertises callable paid resources, public proof and feedback metadata', () 
     `${origin}/x402/signal/AAPLc`,
     `${origin}/x402/signal/METAc`,
     `${origin}/x402/signal/GOOGLc`,
+    `${origin}/x402/trade-draft`,
   ]);
   for (const service of profile.services) {
     expect(service.description).toBeTruthy();
@@ -64,6 +65,11 @@ it('advertises callable paid resources, public proof and feedback metadata', () 
   }
   expect(profile.services).toEqual(
     expect.arrayContaining([
+      expect.objectContaining({
+        endpoint: `${origin}/SKILL.md`,
+        method: 'GET',
+        x402Support: false,
+      }),
       expect.objectContaining({
         endpoint: `${origin}/discovery/resources`,
         method: 'GET',
@@ -73,6 +79,11 @@ it('advertises callable paid resources, public proof and feedback metadata', () 
         endpoint: `${origin}/api/proof`,
         method: 'GET',
         x402Support: false,
+      }),
+      expect.objectContaining({
+        endpoint: `${origin}/x402/trade-draft`,
+        method: 'POST',
+        x402Support: true,
       }),
       expect.objectContaining({
         endpoint: `${origin}/api/feedback/payload`,
@@ -92,7 +103,11 @@ it('uses the active basket when supplied by the API', () => {
     profile.services
       .filter(({ x402Support }) => x402Support)
       .map(({ endpoint }) => endpoint),
-  ).toEqual([`${origin}/x402/brief`, `${origin}/x402/signal/TEST`]);
+  ).toEqual([
+    `${origin}/x402/brief`,
+    `${origin}/x402/signal/TEST`,
+    `${origin}/x402/trade-draft`,
+  ]);
 });
 
 it('cross-links x402 discovery, OpenAPI and llms.txt using the deploy origin', () => {
@@ -102,12 +117,14 @@ it('cross-links x402 discovery, OpenAPI and llms.txt using the deploy origin', (
   expect(manifest?.path).toBe('/.well-known/x402');
   expect(JSON.parse(manifest?.body ?? '')).toMatchObject({
     x402Version: 2,
+    agentRegistration: `${origin}/.well-known/agent-registration.json`,
     discovery: `${origin}/discovery/resources`,
     openapi: `${origin}/openapi.json`,
     llms: `${origin}/llms.txt`,
     resources: [
-      { url: `${origin}/x402/brief` },
-      { url: `${origin}/x402/signal/TEST` },
+      { url: `${origin}/x402/brief`, method: 'GET' },
+      { url: `${origin}/x402/signal/TEST`, method: 'GET' },
+      { url: `${origin}/x402/trade-draft`, method: 'POST' },
     ],
   });
   expect(JSON.parse(spec?.body ?? '')).toMatchObject({
@@ -118,7 +135,35 @@ it('cross-links x402 discovery, OpenAPI and llms.txt using the deploy origin', (
         get: { responses: { 402: { headers: { 'PAYMENT-REQUIRED': {} } } } },
       },
       '/x402/signal/{ticker}': { parameters: [{ schema: { enum: ['TEST'] } }] },
+      '/x402/trade-draft': { post: {} },
     },
   });
   expect(guide?.body).toContain(`${origin}/discovery/resources`);
+  expect(guide?.body).toContain(
+    `${origin}/.well-known/agent-registration.json`,
+  );
+});
+
+it('omits /x402/trade-draft consistently when includeTradeDraft is false', () => {
+  const origin = 'https://research.example';
+  const profile = registrationDocument(origin, origin, undefined, ['TEST'], {
+    includeTradeDraft: false,
+  });
+  expect(
+    profile.services
+      .filter(({ x402Support }) => x402Support)
+      .map(({ endpoint }) => endpoint),
+  ).toEqual([`${origin}/x402/brief`, `${origin}/x402/signal/TEST`]);
+
+  const [manifest, spec] = discoveryDocuments(origin, ['TEST'], {
+    includeTradeDraft: false,
+  });
+  expect(
+    (
+      JSON.parse(manifest?.body ?? '') as { resources: { url: string }[] }
+    ).resources.map(({ url }) => url),
+  ).toEqual([`${origin}/x402/brief`, `${origin}/x402/signal/TEST`]);
+  expect(
+    (JSON.parse(spec?.body ?? '') as { paths: Record<string, unknown> }).paths,
+  ).not.toHaveProperty('/x402/trade-draft');
 });

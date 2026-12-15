@@ -4,6 +4,7 @@ import {
   homepageFormat,
   markdownType,
   quickstartPath,
+  skillPath,
 } from './homepage-format.js';
 
 export default function proxy(request: Request) {
@@ -12,7 +13,7 @@ export default function proxy(request: Request) {
   const path = new URL(request.url).pathname;
   const headers = new Headers({ 'Cache-Control': 'no-store' });
   const format =
-    path === quickstartPath
+    path === quickstartPath || path === skillPath
       ? 'markdown'
       : homepageFormat(request.headers.get('Accept'));
   if (path === '/') headers.set('Vary', 'Accept');
